@@ -14,7 +14,7 @@ as in 0.2.0.
   `scores`, `confidence`, `repair_args()`, `to_dict()`).
 - **Tool schema normalisation** (`normalize_tools`, `ToolSpec`) for OpenAI, MCP, Anthropic, LangChain,
   LlamaIndex, dicts, tuples and callables.
-- **`soro-boro` CLI** with `route`, `eval`, `serve`, `doctor` and `convert-head`. Every command takes
+- **`soro-boro` CLI** with `route`, `eval`,`calibrate`,  `serve`, `doctor` and `convert-head`. Every command takes
   `--heuristic` for offline use.
 - **HTTP server** (`soro-boro[server]`) with `GET /healthz`, `POST /route`, and `POST /v1/route`, which
   accepts OpenAI messages and returns a `tool_choice` (using `async def` endpoints).

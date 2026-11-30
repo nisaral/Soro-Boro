@@ -92,8 +92,9 @@ uniform = Router(MyScorer())
 
 ## CLI
 
-`soro-boro route | eval | serve | doctor | convert-head`. Every command accepts `--model`, `--device`,
+`soro-boro route | eval | calibrate | serve | doctor | convert-head`. Every command accepts `--model`, `--device`,
 `--q-hat` and `--heuristic`. Run `soro-boro <cmd> --help` for details.
+Use `soro-boro calibrate data.jsonl --alpha 0.1 [--tools tools.json] [--out qhat.json]` to compute and optionally save a split-conformal `q_hat` threshold.
 
 ## Lower-level API
 

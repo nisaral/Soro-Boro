@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+
+ABSTAIN_KEY = "__abstain__"
 from soro_boro.router import DEFAULT_MODEL, Router, RouterLoadError
 
 
@@ -140,6 +143,44 @@ def cmd_convert_head(args: argparse.Namespace) -> int:
     return 0
 
 
+def calibrate_qhat(
+    router: Router,
+    rows: Sequence[dict[str, Any]],
+    alpha: float = 0.10,
+    default_tools: Any = None,
+) -> dict[str, Any]:
+    if not (0.0 < alpha < 1.0):
+        raise ValueError("alpha must be in (0, 1)")
+    if not rows:
+        raise ValueError("no calibration rows provided")
+    scores: list[float] = []
+    for row in rows:
+        tools = row.get("tools") or default_tools
+        decision = router.route(row["query"], tools=tools)
+        expected = row.get("expected")
+        label = ABSTAIN_KEY if expected in (None, "", ABSTAIN_KEY) else str(expected)
+        scores.append(1.0 - float(decision.scores.get(label, 0.0)))
+    n = len(scores)
+    k = min(n, math.ceil((n + 1) * (1.0 - alpha)))
+    q_hat = sorted(scores)[k - 1]
+    return {"q_hat": round(q_hat, 6), "alpha": alpha, "rows": n, "backend": router.backend}
+
+
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    rows = _load_json(args.data)
+    default_tools = _tools_from_file(args.tools) if args.tools else None
+    router = _make_router(args)
+    try:
+        result = calibrate_qhat(router, rows, alpha=args.alpha, default_tools=default_tools)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(result, indent=2))
+    if args.out:
+        Path(args.out).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="soro-boro", description="Calibrated tool routing with Soro-Kev.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -171,6 +212,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("convert-head", help="convert a checkpoint's head.pt to head.safetensors")
     p.add_argument("checkpoint_dir")
     p.set_defaults(func=cmd_convert_head)
+    p_cal = sub.add_parser("calibrate", help="calibrate split-conformal q_hat on a JSON/JSONL file")
+    p_cal.add_argument("data")
+    p_cal.add_argument("--tools", help="tool list used for rows without their own 'tools'")
+    p_cal.add_argument("--alpha", type=float, default=0.10, help="miscoverage level in (0, 1)")
+    p_cal.add_argument("--out", help="optional path to write calibration JSON")
+    _add_model_args(p_cal)
+    p_cal.set_defaults(func=cmd_calibrate)
     return ap
 
 

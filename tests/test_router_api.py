@@ -233,6 +233,56 @@ def test_cli_missing_file():
         main(["route", "--heuristic", "--tools", "/nonexistent.json", "q"])
 
 
+
+def test_calibrate_qhat_dummy_scorer():
+    from soro_boro.cli import calibrate_qhat
+
+    r = Router(
+        DummyScorer(
+            {
+                "q1": {"check_plan": 0.9, "__abstain__": 0.1},
+                "q2": {"get_weather": 0.8, "__abstain__": 0.2},
+                "q3": {"__abstain__": 0.7, "check_plan": 0.3},
+            }
+        )
+    )
+    rows = [
+        {"query": "q1", "expected": "check_plan"},
+        {"query": "q2", "expected": "get_weather"},
+        {"query": "q3", "expected": None},
+    ]
+    assert calibrate_qhat(r, rows, alpha=0.1, default_tools=TOOLS)["q_hat"] == pytest.approx(0.3)
+    assert calibrate_qhat(r, rows, alpha=0.5, default_tools=TOOLS)["q_hat"] == pytest.approx(0.2)
+    with pytest.raises(ValueError):
+        calibrate_qhat(r, rows, alpha=0.0, default_tools=TOOLS)
+    with pytest.raises(ValueError):
+        calibrate_qhat(r, rows, alpha=1.0, default_tools=TOOLS)
+
+
+def test_cli_calibrate_prints_and_saves(tools_file, tmp_path, capsys):
+    from soro_boro.cli import main
+
+    data = tmp_path / "cal.jsonl"
+    data.write_text(
+        "\n".join(
+            json.dumps(r)
+            for r in [
+                {"query": "What plan is user 123 on?", "expected": "check_plan"},
+                {"query": "Weather in Paris?", "expected": "get_weather"},
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_file = tmp_path / "qhat.json"
+    assert main(["calibrate", "--heuristic", str(data), "--tools", str(tools_file), "--alpha", "0.1", "--out", str(out_file)]) == 0
+    stdout_payload = json.loads(capsys.readouterr().out)
+    file_payload = json.loads(out_file.read_text(encoding="utf-8"))
+    for payload in (stdout_payload, file_payload):
+        assert "q_hat" in payload
+        assert payload["alpha"] == 0.1
+        assert payload["rows"] == 2
+
 # ------------------------------------------------------------------ HTTP server
 def test_server(router):
     pytest.importorskip("fastapi")
