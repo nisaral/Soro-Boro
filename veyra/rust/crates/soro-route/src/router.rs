@@ -166,7 +166,19 @@ impl Router {
 
     pub fn route(&self, request: &str) -> anyhow::Result<RouteResult> {
         let (stage, cands) = self.candidates(request, self.cfg.k);
-        let pick = self.cfg.engine.pick(request, &cands)?;
+        // A slow, down or misbehaving engine never blocks or decides alone: fall back to the MiniLM
+        // ranking with confidence 0, which the gate turns into ASK (or ABSTAIN with no candidates).
+        let pick = match self.cfg.engine.pick(request, &cands) {
+            Ok(p) => p,
+            Err(e) if !matches!(self.cfg.engine, EngineConfig::Embed) => Pick {
+                tool: cands.first().map(|c| c.name.clone()),
+                confidence: 0.0,
+                ranked: cands.iter().map(|c| (c.name.clone(), c.score)).collect(),
+                engine: format!("{} -> fallback:embed", self.cfg.engine.name()),
+                note: Some(format!("engine failed: {e:#}")),
+            },
+            Err(e) => return Err(e),
+        };
         let effect = |n: &str| self.tool(n).map(|t| t.effect).unwrap_or(SideEffect::Unknown);
         let decision = decide(&pick, effect, &self.cfg.gate);
         Ok(RouteResult { shortlist_stage: stage, shortlist: cands.iter().map(|c| (c.name.clone(), c.score)).collect(), pick, decision })

@@ -3,7 +3,7 @@ LLM and Kev endpoints are local fakes (no real API calls).
   python tests/e2e/route_engines.py <abs path to soro binary>
 """
 import json, os, pathlib, subprocess, sys, tempfile, threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as HTTPServer
 SORO, HERE = sys.argv[1], pathlib.Path(__file__).parent.resolve()
 FIX = HERE.parent / "fixtures" / "tool_lists"
 servers = {"fs": "raw_tools_list_filesystem", "memory": "raw_tools_list_memory", "git": "raw_wire_cyanheads_git-mcp-server",
@@ -22,7 +22,10 @@ class Fake(BaseHTTPRequestHandler):
             lines = [l for l in user.splitlines() if l.startswith("[")]
             # fake model: pick the listed tool whose name contains "git_log", else abstain
             idx = next((i for i, l in enumerate(lines) if "git_log" in l), None)
-            reply = {"choices": [{"message": {"content": f"```json\n{json.dumps({'tool': idx, 'confidence': 0.97})}\n```"}}]}
+            if "SLOW" in user:
+                import time; time.sleep(5)
+            think = '<think>Hmm, maybe {"tool": 0}? Let me check the list again.</think>\n'
+            reply = {"choices": [{"message": {"content": think + f"```json\n{json.dumps({'tool': idx, 'confidence': 0.97})}\n```"}}]}
         elif self.path == "/route":
             names = [t["name"] for t in body["tools"]]
             pick = next((n for n in names if "delete_entities" in n), names[0])
@@ -65,8 +68,12 @@ check(seen["/v1/chat/completions"]["body"]["model"] == "fake-model" and seen["/v
 check(r["decision"]["action"] == "EXECUTE", "llm engine: read tool at 0.97 executes")
 r = route("Write me a haiku about autumn", env={"SORO_TEST_KEY": "k"})
 check(r["decision"]["action"] == "ABSTAIN", "llm engine: null tool -> ABSTAIN")
+(d / "soro.toml").write_text(llm_cfg.replace('model = "fake-model"', 'model = "fake-model"\ntimeout_s = 1'))
+r = route("SLOW show commit history", env={"SORO_TEST_KEY": "k"})
+check("fallback:embed" in r["pick"]["engine"] and r["decision"]["action"] == "ASK", f"llm timeout -> embed fallback, ASK ({r['pick']['engine']})")
+(d / "soro.toml").write_text(llm_cfg)
 p = subprocess.run([SORO, "-c", str(d / "soro.toml"), "route", "x"], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "SORO_TEST_KEY"})
-check(p.returncode != 0 and "SORO_TEST_KEY is not set" in p.stderr, "llm engine: missing key env -> clear error")
+check(p.returncode == 0 and "SORO_TEST_KEY is not set" in p.stdout and "ASK" in p.stdout, "llm engine: missing key env -> fallback ASK, error shown")
 
 # Soro-Kev over HTTP (soro-boro serve contract); fake Kev is 99.9% sure about a delete
 kev_cfg = llm_cfg.split("[router]")[0] + f'[router]\nengine = "soro-http"\nurl = "http://127.0.0.1:{port}"\n'

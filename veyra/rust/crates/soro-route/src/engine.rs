@@ -110,11 +110,62 @@ pub fn llm_messages(request: &str, cands: &[Candidate]) -> Value {
     ])
 }
 
-/// Parse `{"tool": n|null, "confidence": x}` from model output, tolerating prose or code fences around it.
+/// Remove reasoning-model thinking: `<think>…</think>` / `<thinking>…</thinking>` blocks, and an
+/// unclosed leading block (output cut off mid-thought) is dropped entirely.
+pub fn strip_thinking(text: &str) -> String {
+    let mut s = text.to_string();
+    for (open, close) in [("<think>", "</think>"), ("<thinking>", "</thinking>"), ("<reasoning>", "</reasoning>")] {
+        while let Some(a) = s.find(open) {
+            match s[a..].find(close) {
+                Some(b) => s.replace_range(a..a + b + close.len(), ""),
+                None => s.truncate(a),
+            }
+        }
+    }
+    s
+}
+
+/// Every balanced `{...}` object in the text (string-aware), in order.
+fn json_objects(text: &str) -> Vec<Value> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'{' {
+            let (mut depth, mut in_str, mut esc, mut j) = (0i32, false, false, i);
+            while j < b.len() {
+                let c = b[j];
+                if in_str {
+                    if esc { esc = false } else if c == b'\\' { esc = true } else if c == b'"' { in_str = false }
+                } else if c == b'"' { in_str = true } else if c == b'{' { depth += 1 } else if c == b'}' {
+                    depth -= 1;
+                    if depth == 0 { break; }
+                }
+                j += 1;
+            }
+            if j < b.len() {
+                if let Ok(v) = serde_json::from_str::<Value>(&text[i..=j]) {
+                    out.push(v);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Parse `{"tool": n|null, "confidence": x}` from model output. Thinking blocks are removed first;
+/// prose and code fences are tolerated; the last object that has a `tool` key wins (models often
+/// restate an example first).
 pub fn parse_llm_choice(text: &str, n: usize) -> anyhow::Result<(Option<usize>, f32)> {
-    let start = text.find('{').ok_or_else(|| anyhow::anyhow!("no JSON object in model reply: {text:.200}"))?;
-    let end = text.rfind('}').ok_or_else(|| anyhow::anyhow!("unterminated JSON in model reply"))?;
-    let v: Value = serde_json::from_str(&text[start..=end])?;
+    let clean = strip_thinking(text);
+    let v = json_objects(&clean)
+        .into_iter()
+        .rev()
+        .find(|v| v.get("tool").is_some())
+        .ok_or_else(|| anyhow::anyhow!("no {{\"tool\": ...}} object in model reply: {:.200}", clean.trim()))?;
     let conf = v.get("confidence").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32;
     let tool = match v.get("tool") {
         None | Some(Value::Null) => None,
@@ -200,6 +251,15 @@ mod tests {
         assert_eq!(parse_llm_choice(r#"Sure! {"tool": "1", "confidence": 2}"#, 5).unwrap(), (Some(1), 1.0));
         assert!(parse_llm_choice(r#"{"tool": 9, "confidence": 0.9}"#, 5).is_err());
         assert!(parse_llm_choice("I think tool 2", 5).is_err());
+    }
+
+    #[test]
+    fn handles_reasoning_models() {
+        let r = "<think>The user wants commits. Maybe {\"tool\": 0}? No, tool 3 fits.</think>\n{\"tool\": 3, \"confidence\": 0.8}";
+        assert_eq!(parse_llm_choice(r, 5).unwrap(), (Some(3), 0.8));
+        assert!(parse_llm_choice("<think>still thinking {\"tool\": 1, \"confidence\": 0.9}", 5).is_err()); // cut off mid-thought
+        let r = "Format: {\"tool\": <n>}. Answer: {\"tool\": 4, \"confidence\": 0.6, \"why\": \"has {braces} in it\"}";
+        assert_eq!(parse_llm_choice(r, 5).unwrap(), (Some(4), 0.6));
     }
 
     #[test]
