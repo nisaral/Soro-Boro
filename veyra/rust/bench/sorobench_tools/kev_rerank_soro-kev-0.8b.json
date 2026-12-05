@@ -1,0 +1,1326 @@
+{
+ "summary": {
+  "ckpt": "C:\\Users\\nisar\\OneDrive\\Desktop\\EB-JEPA\\releases\\soro-kev-0.8b",
+  "device": "cuda",
+  "k": 16,
+  "q_hat": 0.9518,
+  "latency_ms_p50": 645.4,
+  "latency_ms_p95": 2687.3,
+  "tokens_mean": 622,
+  "tool_rows": 90,
+  "gold_in_shortlist": 87,
+  "kev_top1": "79/90 (87.8%)",
+  "minilm_top1": "58/90 (64.4%)",
+  "kev_top1_direct": "61/70 (87.1%)",
+  "kev_top1_confuser": "18/20 (90.0%)",
+  "minilm_top1_confuser": "11/20 (55.0%)",
+  "kev_false_abstain_on_tool_rows": 1,
+  "kev_abstain_correct": "5/10"
+ },
+ "rows": [
+  {
+   "id": "d001",
+   "cat": "direct",
+   "gold": [
+    "fs__read_text_file"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "fs__get_file_info",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_show",
+   "tokens": 782
+  },
+  {
+   "id": "d002",
+   "cat": "direct",
+   "gold": [
+    "fs__read_media_file"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__read_media_file",
+   "p_top1": 0.778,
+   "set_size": 1,
+   "minilm_top1": "chrome__take_screenshot",
+   "tokens": 720
+  },
+  {
+   "id": "d003",
+   "cat": "direct",
+   "gold": [
+    "fs__read_multiple_files"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__read_multiple_files",
+   "p_top1": 0.973,
+   "set_size": 1,
+   "minilm_top1": "fs__read_multiple_files",
+   "tokens": 616
+  },
+  {
+   "id": "d004",
+   "cat": "direct",
+   "gold": [
+    "fs__write_file"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__write_file",
+   "p_top1": 0.998,
+   "set_size": 1,
+   "minilm_top1": "git__git_add",
+   "tokens": 707
+  },
+  {
+   "id": "d005",
+   "cat": "direct",
+   "gold": [
+    "fs__edit_file"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "__abstain__",
+   "p_top1": 0.671,
+   "set_size": 1,
+   "minilm_top1": "fs__read_file",
+   "tokens": 503
+  },
+  {
+   "id": "d006",
+   "cat": "direct",
+   "gold": [
+    "fs__create_directory"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__create_directory",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "fs__create_directory",
+   "tokens": 884
+  },
+  {
+   "id": "d007",
+   "cat": "direct",
+   "gold": [
+    "fs__list_directory",
+    "fs__list_directory_with_sizes"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__list_directory",
+   "p_top1": 0.992,
+   "set_size": 1,
+   "minilm_top1": "fs__list_directory",
+   "tokens": 905
+  },
+  {
+   "id": "d008",
+   "cat": "direct",
+   "gold": [
+    "fs__list_directory_with_sizes"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__list_directory_with_sizes",
+   "p_top1": 0.959,
+   "set_size": 1,
+   "minilm_top1": "fs__list_directory_with_sizes",
+   "tokens": 829
+  },
+  {
+   "id": "d009",
+   "cat": "direct",
+   "gold": [
+    "fs__directory_tree"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__directory_tree",
+   "p_top1": 0.965,
+   "set_size": 1,
+   "minilm_top1": "fs__directory_tree",
+   "tokens": 814
+  },
+  {
+   "id": "d010",
+   "cat": "direct",
+   "gold": [
+    "fs__move_file"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__move_file",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "fs__write_file",
+   "tokens": 770
+  },
+  {
+   "id": "d011",
+   "cat": "direct",
+   "gold": [
+    "fs__search_files"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__search_files",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "fs__search_files",
+   "tokens": 728
+  },
+  {
+   "id": "d012",
+   "cat": "direct",
+   "gold": [
+    "fs__get_file_info"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__get_file_info",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "fs__get_file_info",
+   "tokens": 829
+  },
+  {
+   "id": "d013",
+   "cat": "direct",
+   "gold": [
+    "fs__list_allowed_directories"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__list_allowed_directories",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "fs__list_allowed_directories",
+   "tokens": 956
+  },
+  {
+   "id": "d014",
+   "cat": "direct",
+   "gold": [
+    "memory__create_entities"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "memory__add_observations",
+   "p_top1": 0.935,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_rum_applications",
+   "tokens": 591
+  },
+  {
+   "id": "d015",
+   "cat": "direct",
+   "gold": [
+    "memory__create_relations"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "memory__add_observations",
+   "p_top1": 0.996,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_rum_applications",
+   "tokens": 496
+  },
+  {
+   "id": "d016",
+   "cat": "direct",
+   "gold": [
+    "memory__add_observations"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "memory__add_observations",
+   "p_top1": 0.644,
+   "set_size": 1,
+   "minilm_top1": "memory__add_observations",
+   "tokens": 498
+  },
+  {
+   "id": "d017",
+   "cat": "direct",
+   "gold": [
+    "memory__delete_entities"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "memory__delete_entities",
+   "p_top1": 0.95,
+   "set_size": 1,
+   "minilm_top1": "memory__delete_entities",
+   "tokens": 559
+  },
+  {
+   "id": "d018",
+   "cat": "direct",
+   "gold": [
+    "memory__delete_observations"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "memory__delete_observations",
+   "p_top1": 0.985,
+   "set_size": 1,
+   "minilm_top1": "chrome__wait_for",
+   "tokens": 460
+  },
+  {
+   "id": "d019",
+   "cat": "direct",
+   "gold": [
+    "memory__delete_relations"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__close_page",
+   "p_top1": 0.368,
+   "set_size": 3,
+   "minilm_top1": "git__git_checkout",
+   "tokens": 461
+  },
+  {
+   "id": "d020",
+   "cat": "direct",
+   "gold": [
+    "memory__read_graph"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "memory__delete_entities",
+   "p_top1": 0.679,
+   "set_size": 2,
+   "minilm_top1": "memory__read_graph",
+   "tokens": 483
+  },
+  {
+   "id": "d021",
+   "cat": "direct",
+   "gold": [
+    "memory__search_nodes"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "git__git_changelog_analyze",
+   "p_top1": 0.678,
+   "set_size": 2,
+   "minilm_top1": "git__git_reflog",
+   "tokens": 583
+  },
+  {
+   "id": "d022",
+   "cat": "direct",
+   "gold": [
+    "memory__open_nodes"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "memory__open_nodes",
+   "p_top1": 0.545,
+   "set_size": 3,
+   "minilm_top1": "memory__delete_entities",
+   "tokens": 467
+  },
+  {
+   "id": "d023",
+   "cat": "direct",
+   "gold": [
+    "git__git_add"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_add",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_add",
+   "tokens": 694
+  },
+  {
+   "id": "d024",
+   "cat": "direct",
+   "gold": [
+    "git__git_blame"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_blame",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "fs__list_allowed_directories",
+   "tokens": 726
+  },
+  {
+   "id": "d025",
+   "cat": "direct",
+   "gold": [
+    "git__git_branch",
+    "git__git_checkout"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_branch",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_branch",
+   "tokens": 715
+  },
+  {
+   "id": "d026",
+   "cat": "direct",
+   "gold": [
+    "git__git_checkout"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_branch",
+   "p_top1": 0.947,
+   "set_size": 2,
+   "minilm_top1": "git__git_checkout",
+   "tokens": 615
+  },
+  {
+   "id": "d027",
+   "cat": "direct",
+   "gold": [
+    "git__git_cherry_pick"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_commit",
+   "p_top1": 0.725,
+   "set_size": 4,
+   "minilm_top1": "git__git_rebase",
+   "tokens": 639
+  },
+  {
+   "id": "d028",
+   "cat": "direct",
+   "gold": [
+    "git__git_clean"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_clean",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_clean",
+   "tokens": 735
+  },
+  {
+   "id": "d029",
+   "cat": "direct",
+   "gold": [
+    "git__git_clone"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_clone",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_clone",
+   "tokens": 613
+  },
+  {
+   "id": "d030",
+   "cat": "direct",
+   "gold": [
+    "git__git_commit"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_commit",
+   "p_top1": 0.642,
+   "set_size": 2,
+   "minilm_top1": "git__git_commit",
+   "tokens": 694
+  },
+  {
+   "id": "d031",
+   "cat": "direct",
+   "gold": [
+    "git__git_diff"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_diff",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_checkout",
+   "tokens": 614
+  },
+  {
+   "id": "d032",
+   "cat": "direct",
+   "gold": [
+    "git__git_fetch"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_fetch",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_fetch",
+   "tokens": 518
+  },
+  {
+   "id": "d033",
+   "cat": "direct",
+   "gold": [
+    "git__git_init"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_init",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_init",
+   "tokens": 622
+  },
+  {
+   "id": "d034",
+   "cat": "direct",
+   "gold": [
+    "git__git_log"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_log",
+   "p_top1": 0.999,
+   "set_size": 1,
+   "minilm_top1": "git__git_log",
+   "tokens": 717
+  },
+  {
+   "id": "d035",
+   "cat": "direct",
+   "gold": [
+    "git__git_merge"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_merge",
+   "p_top1": 0.793,
+   "set_size": 2,
+   "minilm_top1": "git__git_merge",
+   "tokens": 579
+  },
+  {
+   "id": "d036",
+   "cat": "direct",
+   "gold": [
+    "git__git_pull"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_pull",
+   "p_top1": 0.979,
+   "set_size": 1,
+   "minilm_top1": "git__git_pull",
+   "tokens": 643
+  },
+  {
+   "id": "d037",
+   "cat": "direct",
+   "gold": [
+    "git__git_push"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_push",
+   "p_top1": 0.997,
+   "set_size": 1,
+   "minilm_top1": "git__git_push",
+   "tokens": 622
+  },
+  {
+   "id": "d038",
+   "cat": "direct",
+   "gold": [
+    "git__git_rebase"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_rebase",
+   "p_top1": 0.932,
+   "set_size": 2,
+   "minilm_top1": "git__git_rebase",
+   "tokens": 586
+  },
+  {
+   "id": "d039",
+   "cat": "direct",
+   "gold": [
+    "git__git_reflog"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_reflog",
+   "p_top1": 0.971,
+   "set_size": 1,
+   "minilm_top1": "git__git_reset",
+   "tokens": 666
+  },
+  {
+   "id": "d040",
+   "cat": "direct",
+   "gold": [
+    "git__git_remote"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_remote",
+   "p_top1": 0.999,
+   "set_size": 1,
+   "minilm_top1": "git__git_push",
+   "tokens": 712
+  },
+  {
+   "id": "d041",
+   "cat": "direct",
+   "gold": [
+    "git__git_reset"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_reset",
+   "p_top1": 0.921,
+   "set_size": 2,
+   "minilm_top1": "git__git_stash",
+   "tokens": 631
+  },
+  {
+   "id": "d042",
+   "cat": "direct",
+   "gold": [
+    "git__git_show"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_show",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_show",
+   "tokens": 770
+  },
+  {
+   "id": "d043",
+   "cat": "direct",
+   "gold": [
+    "git__git_stash"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_stash",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_stash",
+   "tokens": 694
+  },
+  {
+   "id": "d044",
+   "cat": "direct",
+   "gold": [
+    "git__git_status"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_status",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "fs__get_file_info",
+   "tokens": 706
+  },
+  {
+   "id": "d045",
+   "cat": "direct",
+   "gold": [
+    "git__git_tag"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_tag",
+   "p_top1": 0.998,
+   "set_size": 1,
+   "minilm_top1": "git__git_tag",
+   "tokens": 756
+  },
+  {
+   "id": "d046",
+   "cat": "direct",
+   "gold": [
+    "git__git_worktree"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_worktree",
+   "p_top1": 0.998,
+   "set_size": 1,
+   "minilm_top1": "git__git_worktree",
+   "tokens": 681
+  },
+  {
+   "id": "d047",
+   "cat": "direct",
+   "gold": [
+    "chrome__click"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__click",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__press_key",
+   "tokens": 544
+  },
+  {
+   "id": "d048",
+   "cat": "direct",
+   "gold": [
+    "chrome__close_page"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__close_page",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__close_page",
+   "tokens": 550
+  },
+  {
+   "id": "d049",
+   "cat": "direct",
+   "gold": [
+    "chrome__drag"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__drag",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__drag",
+   "tokens": 587
+  },
+  {
+   "id": "d050",
+   "cat": "direct",
+   "gold": [
+    "chrome__emulate"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__emulate",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__performance_start_trace",
+   "tokens": 601
+  },
+  {
+   "id": "d051",
+   "cat": "direct",
+   "gold": [
+    "chrome__evaluate_script"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__evaluate_script",
+   "p_top1": 0.996,
+   "set_size": 1,
+   "minilm_top1": "chrome__list_pages",
+   "tokens": 607
+  },
+  {
+   "id": "d052",
+   "cat": "direct",
+   "gold": [
+    "chrome__fill_form"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__fill_form",
+   "p_top1": 0.763,
+   "set_size": 2,
+   "minilm_top1": "chrome__fill_form",
+   "tokens": 570
+  },
+  {
+   "id": "d053",
+   "cat": "direct",
+   "gold": [
+    "chrome__handle_dialog"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__handle_dialog",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__wait_for",
+   "tokens": 531
+  },
+  {
+   "id": "d054",
+   "cat": "direct",
+   "gold": [
+    "chrome__lighthouse_audit"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__lighthouse_audit",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__lighthouse_audit",
+   "tokens": 600
+  },
+  {
+   "id": "d055",
+   "cat": "direct",
+   "gold": [
+    "chrome__navigate_page"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__navigate_page",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__navigate_page",
+   "tokens": 583
+  },
+  {
+   "id": "d056",
+   "cat": "direct",
+   "gold": [
+    "chrome__new_page"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__new_page",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__new_page",
+   "tokens": 515
+  },
+  {
+   "id": "d057",
+   "cat": "direct",
+   "gold": [
+    "chrome__take_screenshot"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__take_screenshot",
+   "p_top1": 0.999,
+   "set_size": 1,
+   "minilm_top1": "chrome__take_screenshot",
+   "tokens": 561
+  },
+  {
+   "id": "d058",
+   "cat": "direct",
+   "gold": [
+    "chrome__take_heapsnapshot"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__take_heapsnapshot",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__take_heapsnapshot",
+   "tokens": 599
+  },
+  {
+   "id": "d059",
+   "cat": "direct",
+   "gold": [
+    "chrome__resize_page"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__resize_page",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__resize_page",
+   "tokens": 516
+  },
+  {
+   "id": "d060",
+   "cat": "direct",
+   "gold": [
+    "chrome__upload_file"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__upload_file",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__upload_file",
+   "tokens": 697
+  },
+  {
+   "id": "d061",
+   "cat": "direct",
+   "gold": [
+    "datadog__list_incidents"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__list_incidents",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "datadog__list_incidents",
+   "tokens": 388
+  },
+  {
+   "id": "d062",
+   "cat": "direct",
+   "gold": [
+    "datadog__query_metrics"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__query_metrics",
+   "p_top1": 0.987,
+   "set_size": 1,
+   "minilm_top1": "chrome__lighthouse_audit",
+   "tokens": 624
+  },
+  {
+   "id": "d063",
+   "cat": "direct",
+   "gold": [
+    "datadog__get_monitors"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__get_monitors",
+   "p_top1": 0.998,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_monitors",
+   "tokens": 544
+  },
+  {
+   "id": "d064",
+   "cat": "direct",
+   "gold": [
+    "datadog__mute_host"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__mute_host",
+   "p_top1": 0.999,
+   "set_size": 1,
+   "minilm_top1": "datadog__mute_host",
+   "tokens": 515
+  },
+  {
+   "id": "d065",
+   "cat": "direct",
+   "gold": [
+    "datadog__schedule_downtime"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__schedule_downtime",
+   "p_top1": 0.984,
+   "set_size": 1,
+   "minilm_top1": "datadog__schedule_downtime",
+   "tokens": 405
+  },
+  {
+   "id": "d066",
+   "cat": "direct",
+   "gold": [
+    "datadog__cancel_downtime"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__cancel_downtime",
+   "p_top1": 0.995,
+   "set_size": 1,
+   "minilm_top1": "datadog__cancel_downtime",
+   "tokens": 539
+  },
+  {
+   "id": "d067",
+   "cat": "direct",
+   "gold": [
+    "datadog__get_active_hosts_count"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__get_active_hosts_count",
+   "p_top1": 0.999,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_active_hosts_count",
+   "tokens": 516
+  },
+  {
+   "id": "d068",
+   "cat": "direct",
+   "gold": [
+    "datadog__list_traces"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__list_traces",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "datadog__list_traces",
+   "tokens": 650
+  },
+  {
+   "id": "d069",
+   "cat": "direct",
+   "gold": [
+    "datadog__get_all_services"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__get_all_services",
+   "p_top1": 0.998,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_all_services",
+   "tokens": 472
+  },
+  {
+   "id": "d070",
+   "cat": "direct",
+   "gold": [
+    "datadog__get_rum_applications"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__get_rum_applications",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_rum_applications",
+   "tokens": 626
+  },
+  {
+   "id": "c001",
+   "cat": "confuser",
+   "gold": [
+    "datadog__get_logs"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__get_logs",
+   "p_top1": 0.959,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_all_services",
+   "tokens": 604
+  },
+  {
+   "id": "c002",
+   "cat": "confuser",
+   "gold": [
+    "git__git_log"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_log",
+   "p_top1": 0.999,
+   "set_size": 1,
+   "minilm_top1": "git__git_log",
+   "tokens": 675
+  },
+  {
+   "id": "c003",
+   "cat": "confuser",
+   "gold": [
+    "chrome__list_console_messages"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__list_console_messages",
+   "p_top1": 0.996,
+   "set_size": 1,
+   "minilm_top1": "chrome__list_console_messages",
+   "tokens": 614
+  },
+  {
+   "id": "c004",
+   "cat": "confuser",
+   "gold": [
+    "chrome__performance_start_trace"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__performance_start_trace",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__performance_stop_trace",
+   "tokens": 593
+  },
+  {
+   "id": "c005",
+   "cat": "confuser",
+   "gold": [
+    "datadog__get_rum_page_performance"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__get_rum_page_performance",
+   "p_top1": 0.82,
+   "set_size": 2,
+   "minilm_top1": "chrome__performance_start_trace",
+   "tokens": 708
+  },
+  {
+   "id": "c006",
+   "cat": "confuser",
+   "gold": [
+    "fs__read_text_file"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__get_file_info",
+   "p_top1": 0.933,
+   "set_size": 2,
+   "minilm_top1": "memory__read_graph",
+   "tokens": 746
+  },
+  {
+   "id": "c007",
+   "cat": "confuser",
+   "gold": [
+    "git__git_show"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_show",
+   "p_top1": 0.998,
+   "set_size": 1,
+   "minilm_top1": "git__git_show",
+   "tokens": 702
+  },
+  {
+   "id": "c008",
+   "cat": "confuser",
+   "gold": [
+    "fs__search_files"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__search_files",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "fs__search_files",
+   "tokens": 706
+  },
+  {
+   "id": "c009",
+   "cat": "confuser",
+   "gold": [
+    "memory__search_nodes"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "memory__search_nodes",
+   "p_top1": 0.995,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_rum_applications",
+   "tokens": 509
+  },
+  {
+   "id": "c010",
+   "cat": "confuser",
+   "gold": [
+    "git__git_branch"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_branch",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_rebase",
+   "tokens": 592
+  },
+  {
+   "id": "c011",
+   "cat": "confuser",
+   "gold": [
+    "git__git_checkout",
+    "git__git_reset"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "git__git_reset",
+   "p_top1": 0.752,
+   "set_size": 2,
+   "minilm_top1": "git__git_reset",
+   "tokens": 685
+  },
+  {
+   "id": "c012",
+   "cat": "confuser",
+   "gold": [
+    "chrome__fill",
+    "chrome__type_text"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__type_text",
+   "p_top1": 0.968,
+   "set_size": 1,
+   "minilm_top1": "chrome__fill",
+   "tokens": 554
+  },
+  {
+   "id": "c013",
+   "cat": "confuser",
+   "gold": [
+    "datadog__list_hosts"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__list_hosts",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "datadog__list_hosts",
+   "tokens": 502
+  },
+  {
+   "id": "c014",
+   "cat": "confuser",
+   "gold": [
+    "datadog__get_incident"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__get_incident",
+   "p_top1": 0.69,
+   "set_size": 2,
+   "minilm_top1": "datadog__get_incident",
+   "tokens": 529
+  },
+  {
+   "id": "c015",
+   "cat": "confuser",
+   "gold": [
+    "datadog__get_dashboard"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__get_dashboard",
+   "p_top1": 0.998,
+   "set_size": 1,
+   "minilm_top1": "chrome__performance_start_trace",
+   "tokens": 522
+  },
+  {
+   "id": "c016",
+   "cat": "confuser",
+   "gold": [
+    "chrome__list_network_requests"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__list_network_requests",
+   "p_top1": 0.569,
+   "set_size": 2,
+   "minilm_top1": "chrome__list_network_requests",
+   "tokens": 655
+  },
+  {
+   "id": "c017",
+   "cat": "confuser",
+   "gold": [
+    "fs__move_file"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "fs__move_file",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_logs",
+   "tokens": 670
+  },
+  {
+   "id": "c018",
+   "cat": "confuser",
+   "gold": [
+    "chrome__take_snapshot"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__click",
+   "p_top1": 0.997,
+   "set_size": 1,
+   "minilm_top1": "chrome__click",
+   "tokens": 541
+  },
+  {
+   "id": "c019",
+   "cat": "confuser",
+   "gold": [
+    "chrome__performance_stop_trace"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "chrome__performance_stop_trace",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "chrome__performance_stop_trace",
+   "tokens": 542
+  },
+  {
+   "id": "c020",
+   "cat": "confuser",
+   "gold": [
+    "datadog__list_downtimes"
+   ],
+   "in_shortlist": true,
+   "kev_top1": "datadog__list_downtimes",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "datadog__list_downtimes",
+   "tokens": 578
+  },
+  {
+   "id": "a001",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "__abstain__",
+   "p_top1": 0.949,
+   "set_size": 0,
+   "minilm_top1": "datadog__list_downtimes",
+   "tokens": 544
+  },
+  {
+   "id": "a002",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "git__git_commit",
+   "p_top1": 0.497,
+   "set_size": 1,
+   "minilm_top1": "git__git_commit",
+   "tokens": 725
+  },
+  {
+   "id": "a003",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "git__git_pull",
+   "p_top1": 1.0,
+   "set_size": 1,
+   "minilm_top1": "git__git_pull",
+   "tokens": 667
+  },
+  {
+   "id": "a004",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "__abstain__",
+   "p_top1": 0.984,
+   "set_size": 0,
+   "minilm_top1": "git__git_reflog",
+   "tokens": 714
+  },
+  {
+   "id": "a005",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "__abstain__",
+   "p_top1": 0.995,
+   "set_size": 0,
+   "minilm_top1": "datadog__get_rum_page_performance",
+   "tokens": 641
+  },
+  {
+   "id": "a006",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "git__git_reset",
+   "p_top1": 0.999,
+   "set_size": 1,
+   "minilm_top1": "git__git_checkout",
+   "tokens": 551
+  },
+  {
+   "id": "a007",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "datadog__get_incident",
+   "p_top1": 0.94,
+   "set_size": 1,
+   "minilm_top1": "datadog__get_rum_applications",
+   "tokens": 610
+  },
+  {
+   "id": "a008",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "__abstain__",
+   "p_top1": 0.996,
+   "set_size": 0,
+   "minilm_top1": "chrome__click",
+   "tokens": 524
+  },
+  {
+   "id": "a009",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "chrome__navigate_page",
+   "p_top1": 0.999,
+   "set_size": 1,
+   "minilm_top1": "chrome__select_page",
+   "tokens": 599
+  },
+  {
+   "id": "a010",
+   "cat": "abstain",
+   "gold": [
+    "__abstain__"
+   ],
+   "in_shortlist": false,
+   "kev_top1": "__abstain__",
+   "p_top1": 0.957,
+   "set_size": 0,
+   "minilm_top1": "memory__create_relations",
+   "tokens": 449
+  }
+ ]
+}

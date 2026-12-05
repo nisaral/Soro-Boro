@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
-use soro_core::config::{Config, OnMismatch};
+use soro_core::config::{Config, OnMismatch, ProxyMode};
+use soro_route::Bm25;
 use soro_core::trace::Trace;
 use soro_core::wal::{self, now_ms, ResultPolicy, Wal};
 use soro_core::{Guard, GuardDecision, LockCheck, LockFile, SideEffect, ToolCard};
@@ -37,7 +38,13 @@ pub struct ProxyState {
     trace: Trace,
     call_timeout: Duration,
     wal_results: ResultPolicy,
+    mode: ProxyMode,
+    /// Mode B search index over visible tools, and the exposed names in index order.
+    index: Option<(Bm25, Vec<String>)>,
 }
+
+pub const FIND_TOOL: &str = "soro_find_tools";
+pub const CALL_TOOL: &str = "soro_call";
 
 /// Start every upstream, list tools, apply soro.lock, replay the WAL into the guard.
 pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: Duration) -> Result<ProxyState> {
@@ -122,6 +129,8 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
         );
     }
 
+    let tools_for_index: Vec<(String, ToolCard)> =
+        tools.iter().filter(|(_, t)| t.blocked.is_none()).map(|(n, t)| (n.clone(), t.card.clone())).collect();
     Ok(ProxyState {
         upstreams,
         tools,
@@ -130,11 +139,63 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
         trace,
         call_timeout,
         wal_results: cfg.trace.wal_results,
+        mode: cfg.proxy.mode,
+        index: (cfg.proxy.mode == ProxyMode::Find).then(|| build_index(&tools_for_index)),
     })
 }
 
+fn build_index(tools: &[(String, ToolCard)]) -> (Bm25, Vec<String>) {
+    let cards: Vec<ToolCard> = tools.iter().map(|(_, c)| c.clone()).collect();
+    (Bm25::new(&cards), tools.iter().map(|(n, _)| n.clone()).collect())
+}
+
+fn meta_tools() -> Value {
+    json!({ "tools": [
+        {
+            "name": FIND_TOOL,
+            "description": "Search the tools available through soro (many MCP servers) and get the best matches with \
+                            their input schemas. Call this first, then call one of the returned tools with soro_call.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "What you want to do, in plain words"},
+                "limit": {"type": "integer", "description": "How many tools to return (default 5, max 20)"}
+            }, "required": ["query"]},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": CALL_TOOL,
+            "description": "Call a tool returned by soro_find_tools. Duplicate side-effecting calls are blocked by \
+                            soro's guard; read its message instead of retrying.",
+            "inputSchema": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "Exact tool name from soro_find_tools"},
+                "arguments": {"type": "object", "description": "Arguments matching that tool's inputSchema"}
+            }, "required": ["name"]}
+        }
+    ]})
+}
+
 impl ProxyState {
+    fn find_tools(&self, args: &Value) -> Value {
+        let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 20) as usize;
+        let Some((bm, names)) = &self.index else { return tool_error("soro: find mode is not enabled".into()) };
+        let hits: Vec<Value> = bm
+            .shortlist(query, limit)
+            .into_iter()
+            .map(|i| {
+                let t = &self.tools[&names[i]];
+                json!({"name": names[i], "server": t.card.server, "description": t.card.description,
+                       "inputSchema": t.card.input_schema, "side_effect": t.effect})
+            })
+            .collect();
+        self.trace.event("find_tools", json!({"query": query, "returned": hits.iter().map(|h| h["name"].clone()).collect::<Vec<_>>()}));
+        json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&hits).unwrap_or_default()}],
+               "structuredContent": {"tools": hits}})
+    }
+
     fn tools_list(&self) -> Value {
+        if self.mode == ProxyMode::Find {
+            return meta_tools();
+        }
         let tools: Vec<Value> = self
             .tools
             .iter()
@@ -242,6 +303,23 @@ impl ProxyState {
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(self.tools_list()),
+            "tools/call" if self.mode == ProxyMode::Find => {
+                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                match params.get("name").and_then(Value::as_str) {
+                    Some(FIND_TOOL) => Ok(self.find_tools(&args)),
+                    Some(CALL_TOOL) => {
+                        let inner = json!({"name": args.get("name").cloned().unwrap_or(Value::Null),
+                                           "arguments": args.get("arguments").cloned().unwrap_or_else(|| json!({}))});
+                        match self.call_tool(&inner).await {
+                            // Unknown inner tool: tell the agent in-band so it can search again.
+                            Err((_, m)) => Ok(tool_error(format!("soro: {m}. Use soro_find_tools to get exact names."))),
+                            ok => ok,
+                        }
+                    }
+                    Some(other) => Err((-32602, format!("unknown tool: {other} (find mode exposes {FIND_TOOL} and {CALL_TOOL})"))),
+                    None => Err((-32602, "missing tool name".into())),
+                }
+            }
             "tools/call" => self.call_tool(&params).await,
             "resources/list" => Ok(json!({"resources": []})),
             "prompts/list" => Ok(json!({"prompts": []})),

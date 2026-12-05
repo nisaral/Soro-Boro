@@ -40,6 +40,9 @@ window_sec = 120
 max_identical_reads = 5
 max_calls = 500
 
+[proxy]
+mode = "static"       # static: every tool, fixed per session | find: soro_find_tools + soro_call
+
 [lock]
 on_change = "block"   # block | warn
 on_new = "warn"
@@ -47,7 +50,8 @@ on_new = "warn"
 
 ```
 soro tools            # every tool, its side-effect class, and lock state
-soro lock             # pin current definitions (review first with --diff)
+soro lock             # pin new tools; changed tools stay blocked until --accept <tool> / --accept-all
+soro lock --diff      # show what changed
 soro audit            # static annotation audit
 soro proxy            # serve MCP on stdio
 soro wal verify
@@ -67,6 +71,17 @@ Point the agent at the proxy, e.g. Claude Code `.mcp.json`:
 | `soro-mcp` | stdio upstream client, aggregating proxy server |
 | `soro-route` | BM25 shortlist; `Reranker` trait for Soro-Kev (v0.4) |
 | `soro-cli` | the `soro` binary |
+
+## Benchmarks
+
+`bench/sorobench_tools/`: 102 real tools from 5 servers, 100 requests. See `veyra/docs/WEEK2_REPORT.md`.
+
+```
+SOROBENCH_DUMP=bench/sorobench_tools/bm25_ranks.json cargo run --release -p soro-route --example sorobench
+python bench/sorobench_tools/semantic_shortlist.py
+python bench/sorobench_tools/kev_rerank.py --ckpt <releases/soro-kev-0.8b>
+python tests/real/real_servers.py <abs path to soro binary>
+```
 
 ## Known limits (v0.3)
 

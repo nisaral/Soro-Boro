@@ -12,6 +12,9 @@
 //! max_identical_reads = 5    # identical read calls allowed inside the window before "no progress" block
 //! max_calls = 500            # per-session call budget
 //!
+//! [proxy]
+//! mode = "static"           # static (all tools, fixed per session) | find (soro_find_tools + soro_call)
+//!
 //! [lock]
 //! path = "soro.lock"
 //! on_change = "block"        # block | warn
@@ -126,8 +129,27 @@ impl Default for TraceConfig {
     }
 }
 
+/// How tools are presented to the agent.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    /// Mode A: every tool, fixed for the session (default).
+    #[default]
+    Static,
+    /// Mode B: two fixed tools, `soro_find_tools` and `soro_call`, for catalogs too large to list.
+    Find,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProxyConfig {
+    #[serde(default)]
+    pub mode: ProxyMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
+    #[serde(default)]
+    pub proxy: ProxyConfig,
     #[serde(default, rename = "server")]
     pub servers: Vec<ServerConfig>,
     #[serde(default)]

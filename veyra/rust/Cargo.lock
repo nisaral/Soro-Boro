@@ -377,6 +377,7 @@ dependencies = [
  "anyhow",
  "serde_json",
  "soro-core",
+ "soro-route",
  "tokio",
 ]
 
