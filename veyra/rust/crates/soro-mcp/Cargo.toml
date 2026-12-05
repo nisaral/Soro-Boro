@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+embed = ["soro-route/embed"]
+remote = ["soro-route/remote"]
+
 [dependencies]
 soro-core = { path = "../soro-core" }
 soro-route = { path = "../soro-route" }

@@ -71,6 +71,16 @@ enum Cmd {
         #[arg(long)]
         strict: bool,
     },
+    /// Route a request: shortlist -> engine -> execute/ask/abstain (does not run the tool).
+    Route {
+        /// The request, in plain words.
+        request: String,
+        /// Override the engine: embed | llm | soro-http (other settings come from [router]).
+        #[arg(long)]
+        engine: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Write-ahead log commands.
     Wal {
         #[command(subcommand)]
@@ -244,6 +254,35 @@ async fn main() -> Result<()> {
                     pending.len(),
                     pending.join(" --accept ")
                 );
+            }
+            Ok(())
+        }
+        Cmd::Route { request, engine, json } => {
+            let mut raw = cfg.router.clone().unwrap_or_else(|| serde_json::json!({}));
+            if let Some(e) = engine {
+                raw["engine"] = e.into();
+            }
+            let rcfg = soro_route::router::router_config(Some(&raw))?;
+            let tools: Vec<soro_route::router::RouteTool> = collect_tools(&cfg)
+                .await?
+                .into_iter()
+                .map(|c| soro_route::router::RouteTool { name: namespaced(&c.server, &c.name), effect: SideEffect::of(&c), card: c })
+                .collect();
+            let router = soro_route::router::Router::new(rcfg, tools);
+            let t = std::time::Instant::now();
+            let res = router.route(&request)?;
+            let ms = t.elapsed().as_millis();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!("decision: {}", serde_json::to_string(&res.decision)?);
+                println!("engine:   {} (confidence {:.3}){}", res.pick.engine, res.pick.confidence,
+                         res.pick.note.as_ref().map(|n| format!("  [{n}]")).unwrap_or_default());
+                println!("shortlist ({}, top 5 of {}):", res.shortlist_stage, res.shortlist.len());
+                for (n, s) in res.shortlist.iter().take(5) {
+                    println!("  {s:>7.3}  {n}");
+                }
+                eprintln!("{ms} ms");
             }
             Ok(())
         }

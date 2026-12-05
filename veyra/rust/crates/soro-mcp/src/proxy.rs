@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
 use soro_core::config::{Config, OnMismatch, ProxyMode};
-use soro_route::Bm25;
+use soro_route::router::{router_config, RouteTool, Router};
 use soro_core::trace::Trace;
 use soro_core::wal::{self, now_ms, ResultPolicy, Wal};
 use soro_core::{Guard, GuardDecision, LockCheck, LockFile, SideEffect, ToolCard};
@@ -39,8 +39,8 @@ pub struct ProxyState {
     call_timeout: Duration,
     wal_results: ResultPolicy,
     mode: ProxyMode,
-    /// Mode B search index over visible tools, and the exposed names in index order.
-    index: Option<(Bm25, Vec<String>)>,
+    /// Mode B search over visible tools (MiniLM if available, else BM25).
+    router: Option<Router>,
 }
 
 pub const FIND_TOOL: &str = "soro_find_tools";
@@ -129,8 +129,11 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
         );
     }
 
-    let tools_for_index: Vec<(String, ToolCard)> =
-        tools.iter().filter(|(_, t)| t.blocked.is_none()).map(|(n, t)| (n.clone(), t.card.clone())).collect();
+    let tools_for_index: Vec<RouteTool> = tools
+        .iter()
+        .filter(|(_, t)| t.blocked.is_none())
+        .map(|(n, t)| RouteTool { name: n.clone(), card: t.card.clone(), effect: t.effect })
+        .collect();
     Ok(ProxyState {
         upstreams,
         tools,
@@ -140,13 +143,12 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
         call_timeout,
         wal_results: cfg.trace.wal_results,
         mode: cfg.proxy.mode,
-        index: (cfg.proxy.mode == ProxyMode::Find).then(|| build_index(&tools_for_index)),
+        router: if cfg.proxy.mode == ProxyMode::Find { Some(build_router(cfg, tools_for_index)?) } else { None },
     })
 }
 
-fn build_index(tools: &[(String, ToolCard)]) -> (Bm25, Vec<String>) {
-    let cards: Vec<ToolCard> = tools.iter().map(|(_, c)| c.clone()).collect();
-    (Bm25::new(&cards), tools.iter().map(|(n, _)| n.clone()).collect())
+fn build_router(cfg: &Config, tools: Vec<RouteTool>) -> Result<Router> {
+    Ok(Router::new(router_config(cfg.router.as_ref())?, tools))
 }
 
 fn meta_tools() -> Value {
@@ -177,17 +179,18 @@ impl ProxyState {
     fn find_tools(&self, args: &Value) -> Value {
         let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 20) as usize;
-        let Some((bm, names)) = &self.index else { return tool_error("soro: find mode is not enabled".into()) };
-        let hits: Vec<Value> = bm
-            .shortlist(query, limit)
-            .into_iter()
-            .map(|i| {
-                let t = &self.tools[&names[i]];
-                json!({"name": names[i], "server": t.card.server, "description": t.card.description,
+        let Some(router) = &self.router else { return tool_error("soro: find mode is not enabled".into()) };
+        let (stage, cands) = router.candidates(query, limit);
+        let hits: Vec<Value> = cands
+            .iter()
+            .map(|c| {
+                let t = &self.tools[&c.name];
+                json!({"name": c.name, "server": t.card.server, "description": t.card.description,
                        "inputSchema": t.card.input_schema, "side_effect": t.effect})
             })
             .collect();
-        self.trace.event("find_tools", json!({"query": query, "returned": hits.iter().map(|h| h["name"].clone()).collect::<Vec<_>>()}));
+        self.trace.event("find_tools", json!({"query": query, "stage": stage,
+            "returned": hits.iter().map(|h| h["name"].clone()).collect::<Vec<_>>()}));
         json!({"content": [{"type": "text", "text": serde_json::to_string_pretty(&hits).unwrap_or_default()}],
                "structuredContent": {"tools": hits}})
     }

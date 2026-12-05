@@ -106,7 +106,10 @@ The gate is 32-tool CPU p95 ≤ 500 ms. It **fails by 50–200×**. The three ca
 
 ## Ecosystem notes (from the review, not independently verified here)
 - Claude Code has built-in MCP tool search with deferred schemas and a discovery cache.
-- opencode and Codex have open `list_changed` / cache-invalidation bugs.
+- Codex re-listing sits behind a default-off flag and does not invalidate its deferred `tool_search` catalog (openai/codex#33266, per the review).
+- **Correction (week 3 review):** opencode's `dev` branch does re-list on `list_changed`. Do not cite it as broken unless a local version reproduces the bug.
+- The reasons that stand: per the review, only about half of tracked clients (16/31) support `list_changed`; the 2026-07-28 spec makes clients opt in; and changing the tool list mid-session forfeits the prompt-cache discount on tool definitions (cached reads cost a fraction of list price).
+- None of this was verified independently here.
 - → Keep Mode A (fixed list per session) as the default. Drop Mode C (append-only `list_changed`) from v0.4.
 
 ## Not done / open

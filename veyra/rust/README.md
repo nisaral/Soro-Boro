@@ -8,12 +8,15 @@ A single-binary MCP proxy that sits between your coding agent and your MCP serve
 - **Hash-chained WAL.** Intent/outcome records for every mutating call; replayed on restart so a retry after a crash is still caught. `soro wal verify` detects edits.
 - **Static audit.** `soro audit` flags missing hints, read-only tools whose names say otherwise, and destructive descriptions without `destructiveHint`.
 
-No model is needed for any of the above. Soro-Kev reranking (large catalogs) arrives in v0.4.
+- **Routing with any model.** `soro route "<request>"` (and Mode B search) runs a MiniLM shortlist, then a pluggable engine (`embed`, `llm` for any OpenAI-compatible endpoint such as Ollama, vLLM, llama.cpp, OpenAI or OpenRouter, or `soro-http` for Soro-Kev), then a gate. A mutating or unannotated tool is never auto-executed, however confident the engine is.
+
+No model is needed for the proxy, guard, lock or audit; `--no-default-features` builds a 2.85 MB binary with no ML.
 
 ## Build
 
 ```
-cargo build --release      # target/release/soro(.exe), ~2.4 MB
+cargo build --release                         # full build, ~10.7 MB (MiniLM + HTTP engines)
+cargo build --release --no-default-features   # zero-ML build, ~2.85 MB
 cargo test --workspace
 python tests/e2e/run_e2e.py <abs path to soro binary>
 python tests/e2e/audit_parity.py <soro> <standalone/soro-audit/src> <standalone/soro-audit>
@@ -43,6 +46,19 @@ max_calls = 500
 [proxy]
 mode = "static"       # static: every tool, fixed per session | find: soro_find_tools + soro_call
 
+[router]
+engine = "embed"      # embed | llm | soro-http
+# engine = "llm"
+# base_url = "http://localhost:11434/v1"   # Ollama; or vLLM, llama.cpp, OpenAI, OpenRouter, ...
+# model = "qwen3:8b"
+# api_key_env = "OPENAI_API_KEY"           # name of the env var, never the key
+# engine = "soro-http"
+# url = "http://127.0.0.1:8765"            # Soro-Kev via `soro-boro serve`
+
+[router.gate]
+exec_p = 0.95         # auto-execute only read-only tools at or above this confidence
+auto_execute = []     # mutating tools allowed to run without asking
+
 [lock]
 on_change = "block"   # block | warn
 on_new = "warn"
@@ -53,6 +69,8 @@ soro tools            # every tool, its side-effect class, and lock state
 soro lock             # pin new tools; changed tools stay blocked until --accept <tool> / --accept-all
 soro lock --diff      # show what changed
 soro audit            # static annotation audit
+soro route "show the last 10 commits"            # shortlist -> engine -> EXECUTE/ASK/ABSTAIN
+soro route "..." --engine llm --json
 soro proxy            # serve MCP on stdio
 soro wal verify
 ```
@@ -69,7 +87,7 @@ Point the agent at the proxy, e.g. Claude Code `.mcp.json`:
 |---|---|
 | `soro-core` | config, tool cards + canonical hashing, `soro.lock`, guard, WAL, trace, static audit |
 | `soro-mcp` | stdio upstream client, aggregating proxy server |
-| `soro-route` | BM25 shortlist; `Reranker` trait for Soro-Kev (v0.4) |
+| `soro-route` | BM25 + MiniLM shortlist (feature `embed`), engines embed/llm/soro-http (feature `remote`), execute/ask/abstain gate |
 | `soro-cli` | the `soro` binary |
 
 ## Benchmarks
@@ -81,6 +99,8 @@ SOROBENCH_DUMP=bench/sorobench_tools/bm25_ranks.json cargo run --release -p soro
 python bench/sorobench_tools/semantic_shortlist.py
 python bench/sorobench_tools/kev_rerank.py --ckpt <releases/soro-kev-0.8b>
 python tests/real/real_servers.py <abs path to soro binary>
+python tests/e2e/route_engines.py <abs path to soro binary>
+python bench/sorobench_tools/policy_sim.py
 ```
 
 ## Known limits (v0.3)

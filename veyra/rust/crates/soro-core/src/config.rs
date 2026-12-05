@@ -15,6 +15,15 @@
 //! [proxy]
 //! mode = "static"           # static (all tools, fixed per session) | find (soro_find_tools + soro_call)
 //!
+//! [router]                 # used by `soro route` and by mode = "find"
+//! engine = "embed"           # embed | llm | soro-http
+//! k = 16
+//! # engine = "llm": base_url = "http://localhost:11434/v1", model = "qwen3:8b", api_key_env = "OPENAI_API_KEY"
+//! # engine = "soro-http": url = "http://127.0.0.1:8765"   (Soro-Kev via `soro-boro serve`)
+//! [router.gate]
+//! exec_p = 0.95              # auto-execute only read-only tools at or above this confidence
+//! auto_execute = []          # mutating tools you allow to run without asking
+//!
 //! [lock]
 //! path = "soro.lock"
 //! on_change = "block"        # block | warn
@@ -150,6 +159,9 @@ pub struct ProxyConfig {
 pub struct Config {
     #[serde(default)]
     pub proxy: ProxyConfig,
+    /// `[router]` table, parsed by soro-route (kept raw so core does not depend on routing).
+    #[serde(default)]
+    pub router: Option<serde_json::Value>,
     #[serde(default, rename = "server")]
     pub servers: Vec<ServerConfig>,
     #[serde(default)]
@@ -172,6 +184,18 @@ impl Config {
         let mut cfg = Self::parse(&text)?;
         // Relative paths in the config are relative to the config file.
         if let Some(dir) = path.parent() {
+            if let Some(serde_json::Value::Object(r)) = cfg.router.as_mut() {
+                for key in ["embed_cache", "model_dir"] {
+                    if let Some(serde_json::Value::String(p)) = r.get_mut(key) {
+                        if std::path::Path::new(p.as_str()).is_relative() {
+                            *p = dir.join(&*p).to_string_lossy().into_owned();
+                        }
+                    }
+                }
+                r.entry("embed_cache").or_insert_with(|| dir.join(".soro/embeddings.json").to_string_lossy().into_owned().into());
+            } else if cfg.router.is_none() {
+                cfg.router = Some(serde_json::json!({"embed_cache": dir.join(".soro/embeddings.json").to_string_lossy()}));
+            }
             for p in [&mut cfg.lock.path, &mut cfg.trace.path, &mut cfg.trace.wal] {
                 if p.is_relative() {
                     *p = dir.join(&*p);

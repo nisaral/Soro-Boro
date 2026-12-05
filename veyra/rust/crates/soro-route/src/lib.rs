@@ -96,3 +96,10 @@ mod tests {
         assert_eq!(bm.shortlist("send a message to #general channel", 1), vec![2]);
     }
 }
+
+pub mod engine;
+pub mod gate;
+pub mod router;
+
+#[cfg(feature = "embed")]
+pub mod embed;
