@@ -176,6 +176,25 @@ fn meta_tools() -> Value {
 }
 
 impl ProxyState {
+    /// In-process tool call for embedded harnesses (`soro run`): same lock, guard, WAL and trace path
+    /// as an MCP `tools/call`.
+    pub async fn call(&self, name: &str, arguments: Value) -> std::result::Result<Value, (i64, String)> {
+        self.call_tool(&json!({"name": name, "arguments": arguments})).await
+    }
+
+    /// Visible (not lock-blocked) tools, for building a router.
+    pub fn route_tools(&self) -> Vec<RouteTool> {
+        self.tools
+            .iter()
+            .filter(|(_, t)| t.blocked.is_none())
+            .map(|(n, t)| RouteTool { name: n.clone(), card: t.card.clone(), effect: t.effect })
+            .collect()
+    }
+
+    pub fn trace_event(&self, kind: &str, fields: Value) {
+        self.trace.event(kind, fields);
+    }
+
     fn find_tools(&self, args: &Value) -> Value {
         let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 20) as usize;

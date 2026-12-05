@@ -162,6 +162,9 @@ pub struct Config {
     /// `[router]` table, parsed by soro-route (kept raw so core does not depend on routing).
     #[serde(default)]
     pub router: Option<serde_json::Value>,
+    /// `[run]` table for the `soro run` agent harness, parsed by soro-run.
+    #[serde(default)]
+    pub run: Option<serde_json::Value>,
     #[serde(default, rename = "server")]
     pub servers: Vec<ServerConfig>,
     #[serde(default)]

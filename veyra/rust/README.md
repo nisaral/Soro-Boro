@@ -10,13 +10,21 @@ A single-binary MCP proxy that sits between your coding agent and your MCP serve
 
 - **Routing with any model.** `soro route "<request>"` (and Mode B search) runs a MiniLM shortlist, then a pluggable engine (`embed`, `llm` for any OpenAI-compatible endpoint such as Ollama, vLLM, llama.cpp, OpenAI or OpenRouter, or `soro-http` for Soro-Kev), then a gate. A mutating or unannotated tool is never auto-executed, however confident the engine is.
 
+- **Agent harness for any LLM.** `soro run "<task>"` drives any OpenAI-compatible model with tool calling (Ollama, vLLM, llama.cpp, OpenAI, OpenRouter and others) through a bounded loop:
+  - each step offers a shortlist of tools, not the whole catalog;
+  - every call goes through the same lock, guard and WAL;
+  - writes need approval (`--yes-for <tool>`, `--yes`, or an interactive prompt), or use `--plan-only`;
+  - step, token and time budgets, plus stuck detection;
+  - model reasoning is logged but never acted on, and never sent back;
+  - JSONL run log in `.soro/runs/`.
+
 No model is needed for the proxy, guard, lock or audit; `--no-default-features` builds a 2.85 MB binary with no ML.
 
 ## Build
 
 ```
-cargo build --release                         # full build, ~10.7 MB (MiniLM + HTTP engines)
-cargo build --release --no-default-features   # zero-ML build, ~2.85 MB
+cargo build --release                         # full build, ~11.2 MB (MiniLM, HTTP engines, soro run)
+cargo build --release --no-default-features   # zero-ML build, ~2.86 MB (no routing models, no `soro run`)
 cargo test --workspace
 python tests/e2e/run_e2e.py <abs path to soro binary>
 python tests/e2e/audit_parity.py <soro> <standalone/soro-audit/src> <standalone/soro-audit>
@@ -59,6 +67,16 @@ engine = "embed"      # embed | llm | soro-http
 exec_p = 0.95         # auto-execute only read-only tools at or above this confidence
 auto_execute = []     # mutating tools allowed to run without asking
 
+[run]                 # soro run
+max_steps = 30
+max_tokens = 200000
+max_wall_s = 900
+tools_per_step = 12
+[run.model]
+base_url = "http://localhost:11434/v1"
+model = "qwen3:8b"
+# api_key_env = "OPENROUTER_API_KEY"
+
 [lock]
 on_change = "block"   # block | warn
 on_new = "warn"
@@ -71,6 +89,8 @@ soro lock --diff      # show what changed
 soro audit            # static annotation audit
 soro route "show the last 10 commits"            # shortlist -> engine -> EXECUTE/ASK/ABSTAIN
 soro route "..." --engine llm --json
+soro run "refund order o1" --plan-only          # agent loop; writes only proposed
+soro run "tidy the notes folder" --yes-for fs__move_file
 soro proxy            # serve MCP on stdio
 soro wal verify
 ```
@@ -88,6 +108,7 @@ Point the agent at the proxy, e.g. Claude Code `.mcp.json`:
 | `soro-core` | config, tool cards + canonical hashing, `soro.lock`, guard, WAL, trace, static audit |
 | `soro-mcp` | stdio upstream client, aggregating proxy server |
 | `soro-route` | BM25 + MiniLM shortlist (feature `embed`), engines embed/llm/soro-http (feature `remote`), execute/ask/abstain gate |
+| `soro-run` | `soro run` agent loop (feature `agent`) |
 | `soro-cli` | the `soro` binary |
 
 ## Benchmarks
@@ -100,6 +121,7 @@ python bench/sorobench_tools/semantic_shortlist.py
 python bench/sorobench_tools/kev_rerank.py --ckpt <releases/soro-kev-0.8b>
 python tests/real/real_servers.py <abs path to soro binary>
 python tests/e2e/route_engines.py <abs path to soro binary>
+python tests/e2e/run_agent.py <abs path to soro binary>
 python bench/sorobench_tools/policy_sim.py
 ```
 

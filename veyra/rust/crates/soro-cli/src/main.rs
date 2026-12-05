@@ -81,6 +81,25 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Run an agent on a task with any OpenAI-compatible model ([run] in soro.toml). Every tool call goes
+    /// through soro's lock, guard and WAL; tools that change things need approval.
+    #[cfg(feature = "agent")]
+    Run {
+        /// The task, in plain words.
+        task: String,
+        /// Approve every write without asking.
+        #[arg(long)]
+        yes: bool,
+        /// Approve this tool without asking (repeatable), e.g. --yes-for fs__write_file
+        #[arg(long, value_name = "TOOL")]
+        yes_for: Vec<String>,
+        /// Run reads only; record writes as proposals.
+        #[arg(long)]
+        plan_only: bool,
+        /// Print the run report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write-ahead log commands.
     Wal {
         #[command(subcommand)]
@@ -283,6 +302,29 @@ async fn main() -> Result<()> {
                     println!("  {s:>7.3}  {n}");
                 }
                 eprintln!("{ms} ms");
+            }
+            Ok(())
+        }
+        #[cfg(feature = "agent")]
+        Cmd::Run { task, yes, yes_for, plan_only, json } => {
+            use std::io::IsTerminal;
+            let rcfg = soro_run::run_config(cfg.run.as_ref())?;
+            let state = build_state(&cfg, Duration::from_secs(30), Duration::from_secs(300)).await?;
+            let approval = soro_run::Approval { yes_all: yes, yes_for, plan_only, interactive: std::io::stdin().is_terminal() };
+            let runs_dir = cfg.trace.wal.parent().map(|p| p.join("runs")).unwrap_or_else(|| PathBuf::from(".soro/runs"));
+            let rep = soro_run::run_task(Arc::new(state), cfg.router.as_ref(), rcfg, approval, &task, &runs_dir).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                match &rep.outcome {
+                    soro_run::Outcome::Done { answer } => println!("{answer}"),
+                    other => println!("soro run stopped: {}", serde_json::to_string(other)?),
+                }
+                eprintln!(
+                    "\n[{} steps, {} tool calls, writes run {:?}, declined {:?}, proposed {}; {} tokens; log {}]",
+                    rep.steps, rep.tool_calls, rep.writes_run, rep.writes_declined, rep.writes_proposed.len(),
+                    rep.prompt_tokens + rep.completion_tokens, rep.log.display()
+                );
             }
             Ok(())
         }

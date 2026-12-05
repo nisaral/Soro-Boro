@@ -1554,6 +1554,7 @@ dependencies = [
  "soro-core",
  "soro-mcp",
  "soro-route",
+ "soro-run",
  "tokio",
 ]
 
@@ -1592,6 +1593,20 @@ dependencies = [
  "serde_json",
  "soro-core",
  "tokenizers",
+ "ureq",
+]
+
+[[package]]
+name = "soro-run"
+version = "0.3.0-dev"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "soro-core",
+ "soro-mcp",
+ "soro-route",
+ "tokio",
  "ureq",
 ]
 

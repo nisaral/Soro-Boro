@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/soro-core", "crates/soro-route", "crates/soro-mcp", "crates/soro-cli"]
+members = ["crates/soro-core", "crates/soro-route", "crates/soro-mcp", "crates/soro-cli", "crates/soro-run"]
 
 [workspace.package]
 version = "0.3.0-dev"

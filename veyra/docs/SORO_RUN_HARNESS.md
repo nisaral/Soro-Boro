@@ -69,6 +69,25 @@ model = "qwen3:8b"
 "fs__write_file" = "fs__read_text_file"
 ```
 
+## Status (2026-12-05): R0 built (`crates/soro-run`, `soro run`)
+Done:
+- Single-model loop over OpenAI tool calling.
+- Per-step shortlist plus tools already used.
+- In-process gateway calls (`ProxyState::call`).
+- Write approval (`--yes-for`, `--yes`, interactive prompt; non-interactive = deny) and `--plan-only`.
+- Step, token and time budgets.
+- Stuck detection: the same call 3× in a row, or a guard no-progress signal, triggers a warning, then a stop.
+- Reasoning (`reasoning_content` and inline `<think>`) logged and stripped from history.
+- Older tool results cut harder in context.
+- JSONL run log.
+
+Tests: `tests/e2e/run_agent.py` passes 15/15 with a scripted model.
+- A declined write never reaches the upstream or the WAL.
+- An approved write goes through the WAL, and a second run's duplicate is blocked by the guard.
+- Plan-only works; stuck and budget stops work; tokens are counted.
+
+**Not yet:** a run with a real local or API model (the R0 done-criterion, 10 multi-step tasks); hash-chaining the run log; `--resume`; `[run.verify]`; planner/executor (R1/R2).
+
 ## Build order
 1. **R0 (about 1 week):** single-model ReAct loop over the OpenAI tool-calling format.
    - Tools come from the Layer-1 shortlist, and calls go through `call_tool`.
