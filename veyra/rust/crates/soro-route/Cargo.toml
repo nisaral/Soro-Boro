@@ -1,0 +1,12 @@
+[package]
+name = "soro-route"
+description = "Soro routing: lexical shortlist now; Soro-Kev rerank once the R1 runtime gate is decided"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+soro-core = { path = "../soro-core" }
+
+[dev-dependencies]
+serde_json.workspace = true

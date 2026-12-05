@@ -1,0 +1,20 @@
+{
+ "ckpt": "releases/soro-kev-0.8b",
+ "torch": "2.6.0+cu124",
+ "threads": 14,
+ "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+ "platform": "Windows-11-10.0.26300-SP0",
+ "note": "single forward pass per menu, no 6-tool chunking; descriptions capped at 400 chars as in serving",
+ "pytorch_cpu_fp32": {
+  "16": {
+   "tokens_mean": 768,
+   "tokens_max": 874,
+   "p50_ms": 62207.4,
+   "p95_ms": 105872.6,
+   "n_timed": 15
+  }
+ },
+ "load_seconds": 66.03,
+ "backbone_class": "PeftModel",
+ "tool_pool_size": 43
+}

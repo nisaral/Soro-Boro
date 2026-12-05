@@ -1,0 +1,256 @@
+//! `soro` command line.
+//!
+//!   soro proxy  [-c soro.toml]          serve MCP on stdio, aggregating the configured servers
+//!   soro tools  [-c soro.toml]          list every tool with its side-effect class and lock state
+//!   soro lock   [-c soro.toml] [--diff] pin current tool definitions into soro.lock (or just show the diff)
+//!   soro wal verify [-c soro.toml]      check the WAL hash chain
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{bail, Result};
+use clap::{Parser, Subcommand};
+
+use soro_core::{Config, LockCheck, LockFile, SideEffect, ToolCard};
+use soro_mcp::proxy::{build_state, serve_stdio};
+use soro_mcp::namespaced;
+use soro_mcp::upstream::Upstream;
+
+#[derive(Parser)]
+#[command(name = "soro", version, about = "Guarded, pinned MCP proxy for coding agents")]
+struct Cli {
+    /// Path to soro.toml
+    #[arg(short, long, global = true, default_value = "soro.toml")]
+    config: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Serve MCP on stdio (point your agent's MCP config at `soro proxy`).
+    Proxy {
+        /// Seconds to wait for each upstream to start and list tools.
+        #[arg(long, default_value_t = 30)]
+        startup_timeout: u64,
+        /// Seconds to wait for a single tool call.
+        #[arg(long, default_value_t = 300)]
+        call_timeout: u64,
+    },
+    /// List tools from every configured server.
+    Tools {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pin tool definitions into soro.lock.
+    ///
+    /// With no lock file, pins everything. With one, pins new tools only: tools whose definition
+    /// changed keep their old pin (and stay blocked in the proxy) until accepted by name.
+    Lock {
+        /// Show what would change without writing.
+        #[arg(long)]
+        diff: bool,
+        /// Accept the new definition of a changed tool (or drop a removed one). Name as shown, e.g.
+        /// `github__create_issue`. Repeatable.
+        #[arg(long, value_name = "TOOL")]
+        accept: Vec<String>,
+        /// Accept every change and drop every removed tool.
+        #[arg(long)]
+        accept_all: bool,
+    },
+    /// Static audit of tool annotations (missing hints, hint conflicts, unflagged destructive tools).
+    Audit {
+        /// Audit a saved tools/list JSON file instead of the configured servers.
+        #[arg(long)]
+        tools_json: Option<PathBuf>,
+        /// Print the full report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Exit 1 if any tool is missing hints or has a finding.
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Write-ahead log commands.
+    Wal {
+        #[command(subcommand)]
+        cmd: WalCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum WalCmd {
+    /// Verify the hash chain.
+    Verify,
+}
+
+async fn collect_tools(cfg: &Config) -> Result<Vec<ToolCard>> {
+    let mut all = Vec::new();
+    for s in &cfg.servers {
+        let up = Upstream::spawn(s, Duration::from_secs(30)).await?;
+        all.extend(up.list_tools(Duration::from_secs(30)).await?);
+    }
+    Ok(all)
+}
+
+fn effect_str(e: SideEffect) -> &'static str {
+    match e {
+        SideEffect::Read => "read",
+        SideEffect::Mutation => "mutation",
+        SideEffect::Unknown => "unknown (treated as mutation)",
+    }
+}
+
+fn print_audit(reports: &[(String, soro_core::audit::AuditReport)], json: bool, strict: bool) -> Result<()> {
+    if json {
+        let m: serde_json::Map<String, serde_json::Value> =
+            reports.iter().map(|(n, r)| (n.clone(), serde_json::to_value(r).unwrap())).collect();
+        println!("{}", serde_json::to_string_pretty(&m)?);
+    } else {
+        for (server, r) in reports {
+            println!(
+                "{server}: {} tools, {} missing hints, {} hint conflicts, {} destructive but unflagged",
+                r.total_tools, r.missing_hint_count, r.hint_conflict_count, r.destructive_unflagged_count
+            );
+            for t in r.tool_audits.iter().filter(|t| !t.findings.is_empty()) {
+                for f in &t.findings {
+                    println!("  {:<32} {f}", t.name);
+                }
+            }
+        }
+    }
+    let dirty = reports.iter().any(|(_, r)| r.tool_audits.iter().any(|t| !t.findings.is_empty()));
+    if strict && dirty {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if let Cmd::Audit { tools_json: Some(path), json, strict } = &cli.cmd {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let tools = v.pointer("/result/tools").or_else(|| v.get("tools")).unwrap_or(&v);
+        let tools = tools.as_array().cloned().unwrap_or_default();
+        let report = soro_core::audit::audit_tools("file", &tools);
+        return print_audit(&[("file".into(), report)], *json, *strict);
+    }
+    let cfg = Config::load(&cli.config)?;
+    match cli.cmd {
+        Cmd::Audit { json, strict, .. } => {
+            let mut reports = Vec::new();
+            for s in &cfg.servers {
+                let up = Upstream::spawn(s, Duration::from_secs(30)).await?;
+                let raw = up.list_tools_raw(Duration::from_secs(30)).await?;
+                reports.push((s.name.clone(), soro_core::audit::audit_tools(&s.name, &raw)));
+            }
+            print_audit(&reports, json, strict)
+        }
+        Cmd::Proxy { startup_timeout, call_timeout } => {
+            if cfg.servers.is_empty() {
+                bail!("no [[server]] entries in {}", cli.config.display());
+            }
+            let state = build_state(&cfg, Duration::from_secs(startup_timeout), Duration::from_secs(call_timeout)).await?;
+            let visible = state.tools.values().filter(|t| t.blocked.is_none()).count();
+            eprintln!(
+                "soro: serving {visible} tools from {} servers ({} hidden by soro.lock)",
+                state.upstreams.len(),
+                state.tools.len() - visible
+            );
+            serve_stdio(Arc::new(state)).await
+        }
+        Cmd::Tools { json } => {
+            let tools = collect_tools(&cfg).await?;
+            let lock = LockFile::load(&cfg.lock.path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&tools)?);
+                return Ok(());
+            }
+            for t in &tools {
+                let state = match lock.as_ref().map(|l| l.check(t)) {
+                    None => "unpinned",
+                    Some(LockCheck::Ok) => "pinned",
+                    Some(LockCheck::New) => "NEW",
+                    Some(LockCheck::Changed { .. }) => "CHANGED",
+                };
+                println!("{:<40} {:<30} {}", format!("{}__{}", t.server, t.name), effect_str(SideEffect::of(t)), state);
+            }
+            let unknown = tools.iter().filter(|t| SideEffect::of(t) == SideEffect::Unknown).count();
+            eprintln!("{} tools, {} without readOnlyHint/destructiveHint", tools.len(), unknown);
+            Ok(())
+        }
+        Cmd::Lock { diff, accept, accept_all } => {
+            let tools = collect_tools(&cfg).await?;
+            let Some(mut lock) = LockFile::load(&cfg.lock.path)? else {
+                println!("no lock file yet; {} tools would be pinned", tools.len());
+                if !diff {
+                    LockFile::from_tools(&tools).save(&cfg.lock.path)?;
+                    println!("wrote {} ({} tools)", cfg.lock.path.display(), tools.len());
+                }
+                return Ok(());
+            };
+            let accepted = |server: &str, name: &str| {
+                accept_all || accept.iter().any(|a| *a == namespaced(server, name) || *a == format!("{server}__{name}"))
+            };
+            let (mut written, mut pending) = (0, Vec::new());
+            for t in &tools {
+                let shown = namespaced(&t.server, &t.name);
+                match lock.check(t) {
+                    LockCheck::Ok => {}
+                    LockCheck::New => {
+                        println!("+ {shown}");
+                        lock.pin(t);
+                        written += 1;
+                    }
+                    LockCheck::Changed { diff: d } => {
+                        println!("~ {shown}\n{d}");
+                        if accepted(&t.server, &t.name) {
+                            lock.pin(t);
+                            written += 1;
+                        } else {
+                            pending.push(shown);
+                        }
+                    }
+                }
+            }
+            for s in &cfg.servers {
+                let offered: Vec<ToolCard> = tools.iter().filter(|t| t.server == s.name).cloned().collect();
+                for gone in LockFile::removed(&lock.clone(), &s.name, &offered) {
+                    let shown = namespaced(&s.name, &gone);
+                    println!("- {shown} (no longer offered)");
+                    if accepted(&s.name, &gone) {
+                        lock.unpin(&s.name, &gone);
+                        written += 1;
+                    } else {
+                        pending.push(shown);
+                    }
+                }
+            }
+            for a in &accept {
+                if !tools.iter().any(|t| *a == namespaced(&t.server, &t.name)) && !pending.contains(a) {
+                    eprintln!("warning: --accept {a}: no such tool");
+                }
+            }
+            if !diff && written > 0 {
+                lock.save(&cfg.lock.path)?;
+                println!("wrote {} ({written} entries updated)", cfg.lock.path.display());
+            } else if written == 0 && pending.is_empty() {
+                println!("{} is up to date", cfg.lock.path.display());
+            }
+            if !pending.is_empty() {
+                println!(
+                    "{} change(s) not accepted; those tools stay blocked in the proxy. Review the diff above, then:\n  soro lock --accept {}",
+                    pending.len(),
+                    pending.join(" --accept ")
+                );
+            }
+            Ok(())
+        }
+        Cmd::Wal { cmd: WalCmd::Verify } => {
+            let n = soro_core::wal::verify(&cfg.trace.wal)?;
+            println!("{}: {n} records, hash chain intact", cfg.trace.wal.display());
+            Ok(())
+        }
+    }
+}

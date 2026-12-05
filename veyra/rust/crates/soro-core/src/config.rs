@@ -1,0 +1,208 @@
+//! `soro.toml` configuration.
+//!
+//! ```toml
+//! [[server]]
+//! name = "fs"
+//! command = "npx"
+//! args = ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+//! trust = "trusted"          # or "untrusted" (default)
+//!
+//! [guard]
+//! window_sec = 120           # duplicate-mutation window
+//! max_identical_reads = 5    # identical read calls allowed inside the window before "no progress" block
+//! max_calls = 500            # per-session call budget
+//!
+//! [lock]
+//! path = "soro.lock"
+//! on_change = "block"        # block | warn
+//! on_new = "warn"            # block | warn
+//!
+//! [trace]
+//! path = ".soro/trace.jsonl"
+//! wal = ".soro/wal.jsonl"
+//! wal_results = "hash"       # hash | full | none; arguments are never written
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Trust {
+    Trusted,
+    #[default]
+    Untrusted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub trust: Trust,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuardConfig {
+    #[serde(default = "d_window")]
+    pub window_sec: u64,
+    #[serde(default = "d_reads")]
+    pub max_identical_reads: u32,
+    #[serde(default = "d_calls")]
+    pub max_calls: u32,
+}
+fn d_window() -> u64 {
+    120
+}
+fn d_reads() -> u32 {
+    5
+}
+fn d_calls() -> u32 {
+    500
+}
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self { window_sec: d_window(), max_identical_reads: d_reads(), max_calls: d_calls() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OnMismatch {
+    Block,
+    Warn,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LockConfig {
+    #[serde(default = "d_lock")]
+    pub path: PathBuf,
+    #[serde(default = "d_block")]
+    pub on_change: OnMismatch,
+    #[serde(default = "d_warn")]
+    pub on_new: OnMismatch,
+}
+fn d_lock() -> PathBuf {
+    PathBuf::from("soro.lock")
+}
+fn d_block() -> OnMismatch {
+    OnMismatch::Block
+}
+fn d_warn() -> OnMismatch {
+    OnMismatch::Warn
+}
+impl Default for LockConfig {
+    fn default() -> Self {
+        Self { path: d_lock(), on_change: d_block(), on_new: d_warn() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceConfig {
+    #[serde(default = "d_trace")]
+    pub path: PathBuf,
+    #[serde(default = "d_wal")]
+    pub wal: PathBuf,
+    /// hash (default) | full | none. See [`crate::wal::ResultPolicy`].
+    #[serde(default)]
+    pub wal_results: crate::wal::ResultPolicy,
+}
+fn d_trace() -> PathBuf {
+    PathBuf::from(".soro/trace.jsonl")
+}
+fn d_wal() -> PathBuf {
+    PathBuf::from(".soro/wal.jsonl")
+}
+impl Default for TraceConfig {
+    fn default() -> Self {
+        Self { path: d_trace(), wal: d_wal(), wal_results: Default::default() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Config {
+    #[serde(default, rename = "server")]
+    pub servers: Vec<ServerConfig>,
+    #[serde(default)]
+    pub guard: GuardConfig,
+    #[serde(default)]
+    pub lock: LockConfig,
+    #[serde(default)]
+    pub trace: TraceConfig,
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self> {
+        let cfg: Config = toml::from_str(text).context("invalid soro.toml")?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let mut cfg = Self::parse(&text)?;
+        // Relative paths in the config are relative to the config file.
+        if let Some(dir) = path.parent() {
+            for p in [&mut cfg.lock.path, &mut cfg.trace.path, &mut cfg.trace.wal] {
+                if p.is_relative() {
+                    *p = dir.join(&*p);
+                }
+            }
+        }
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        for s in &self.servers {
+            if s.name.is_empty() || s.name.contains("__") {
+                bail!("server name {:?} must be non-empty and must not contain '__'", s.name);
+            }
+            if !seen.insert(&s.name) {
+                bail!("duplicate server name {:?}", s.name);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_example_with_defaults() {
+        let cfg = Config::parse(
+            r#"
+[[server]]
+name = "fs"
+command = "npx"
+args = ["-y", "server"]
+trust = "trusted"
+
+[[server]]
+name = "web"
+command = "uvx"
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.servers.len(), 2);
+        assert_eq!(cfg.servers[0].trust, Trust::Trusted);
+        assert_eq!(cfg.servers[1].trust, Trust::Untrusted);
+        assert_eq!(cfg.guard.window_sec, 120);
+        assert_eq!(cfg.lock.on_change, OnMismatch::Block);
+    }
+
+    #[test]
+    fn rejects_duplicate_and_bad_names() {
+        assert!(Config::parse("[[server]]\nname='a'\ncommand='x'\n[[server]]\nname='a'\ncommand='y'").is_err());
+        assert!(Config::parse("[[server]]\nname='a__b'\ncommand='x'").is_err());
+    }
+}
