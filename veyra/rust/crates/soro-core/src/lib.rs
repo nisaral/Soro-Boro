@@ -10,12 +10,16 @@
 pub mod audit;
 pub mod config;
 pub mod guard;
+pub mod hook;
 pub mod lock;
+pub mod policy;
 pub mod tool;
 pub mod trace;
 pub mod wal;
 
 pub use config::Config;
 pub use guard::{Guard, GuardDecision, SideEffect};
+pub use hook::{evaluate_hook, ActionEvent, HookConfig, HookDecision, HookDecisionKind, HookStage};
+pub use policy::{PolicyActionKind, PolicyConfig, PolicyDecision, PolicyRule, PolicyTestReport};
 pub use lock::{LockCheck, LockFile};
 pub use tool::ToolCard;

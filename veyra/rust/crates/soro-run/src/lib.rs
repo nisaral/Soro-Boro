@@ -1,27 +1,29 @@
-//! `soro run` R0: a bounded single-model agent loop.
+//! `soro run` R1: a bounded, resumable single-model agent loop.
 //!
-//! - Any OpenAI-compatible model with tool calling ([`llm::chat`]).
+//! - Any OpenAI-compatible model with tool calling ([`llm::chat_with_retry`], retrying transient 429/5xx).
 //! - Each step offers only a shortlist of tools for the current sub-goal (MiniLM/BM25 via soro-route),
 //!   plus tools already used in this run, instead of the whole catalog.
 //! - Every tool call goes through the gateway in-process ([`ProxyState::call`]): soro.lock, guard
-//!   (duplicate mutations, no-progress reads, budget), WAL, trace.
-//! - Writes pause: a mutating or unannotated tool runs only after confirmation (interactive, `--yes-for`,
-//!   `--yes`), or is only proposed in `--plan-only`. Model reasoning is logged, never acted on.
-//! - Budgets on steps, tokens and wall time; stuck detection (same call repeated, guard no-progress);
-//!   a JSONL run log.
+//!   (duplicate mutations, no-progress reads, budget), `[policy]`, WAL, trace.
+//! - Optional `[run.verify]` read-back verification after mutating calls.
+//! - Hash-chained JSONL run log supporting `--resume <RUN_ID>` across crashes with zero duplicate writes.
+//!
+//! Privacy note: unlike `.soro/wal.jsonl` (which never stores raw tool arguments and defaults to
+//! hashing results), `.soro/runs/<id>.jsonl` persists full messages, tool arguments, and outputs so
+//! `--resume` can replay interrupted runs. Pass `--ephemeral` (`--no-save-run`) to disable disk run logs.
 
 pub mod llm;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use soro_core::SideEffect;
+use soro_core::{PolicyDecision, SideEffect};
 use soro_mcp::proxy::ProxyState;
 use soro_route::engine::LlmConfig;
 use soro_route::router::{router_config, Router};
@@ -40,9 +42,18 @@ pub struct RunConfig {
     /// Characters of a tool result kept in context; older results are cut harder.
     #[serde(default = "d_result_chars")]
     pub max_result_chars: usize,
+    /// Retries for transient HTTP 429 / 5xx / transport errors.
+    #[serde(default = "d_retries")]
+    pub max_retries: u32,
+    /// Initial exponential backoff delay in milliseconds.
+    #[serde(default = "d_backoff_ms")]
+    pub retry_backoff_ms: u64,
     pub model: LlmConfig,
     #[serde(default)]
     pub system_prompt: Option<String>,
+    /// Optional read-back verification map (`[run.verify]`): mutating_tool -> read_tool.
+    #[serde(default)]
+    pub verify: BTreeMap<String, String>,
 }
 fn d_steps() -> u32 {
     30
@@ -58,6 +69,12 @@ fn d_k() -> usize {
 }
 fn d_result_chars() -> usize {
     4000
+}
+fn d_retries() -> u32 {
+    3
+}
+fn d_backoff_ms() -> u64 {
+    500
 }
 
 /// Parse `[run]` from soro.toml (kept raw in soro-core).
@@ -79,7 +96,7 @@ pub struct Approval {
     pub interactive: bool,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
     Done { answer: String },
@@ -97,28 +114,112 @@ pub struct RunReport {
     pub writes_run: Vec<String>,
     pub writes_declined: Vec<String>,
     pub writes_proposed: Vec<Value>,
+    pub verifications: Vec<Value>,
+    pub resumed_from: Option<String>,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
-    pub log: PathBuf,
+    pub log: Option<PathBuf>,
 }
 
 struct RunLog {
-    f: std::fs::File,
+    f: Option<std::fs::File>,
+    seq: u64,
+    prev_hash: String,
 }
+
 impl RunLog {
-    fn open(path: &Path) -> Result<Self> {
+    fn disabled() -> Self {
+        Self { f: None, seq: 0, prev_hash: String::new() }
+    }
+
+    fn open_new(path: &Path) -> Result<Self> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+            }
         }
-        Ok(Self { f: std::fs::OpenOptions::new().create(true).append(true).open(path)? })
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(Self {
+            f: Some(f),
+            seq: 0,
+            prev_hash: "0".repeat(64),
+        })
     }
+
+    fn open_existing(path: &Path, seq: u64, prev_hash: String) -> Result<Self> {
+        Ok(Self {
+            f: Some(std::fs::OpenOptions::new().create(true).append(true).open(path)?),
+            seq,
+            prev_hash,
+        })
+    }
+
     fn ev(&mut self, kind: &str, mut v: Value) {
+        let Some(file) = self.f.as_mut() else {
+            return;
+        };
         if let Value::Object(m) = &mut v {
+            m.insert("seq".into(), self.seq.into());
             m.insert("event".into(), kind.into());
             m.insert("ts_ms".into(), soro_core::wal::now_ms().into());
+            m.insert("prev_hash".into(), self.prev_hash.clone().into());
+            let hash = compute_run_record_hash(&Value::Object(m.clone()));
+            m.insert("hash".into(), hash.clone().into());
+            self.seq += 1;
+            self.prev_hash = hash;
+            let _ = writeln!(file, "{}", Value::Object(m.clone()));
+            let _ = file.flush();
         }
-        let _ = writeln!(self.f, "{v}");
     }
+}
+
+fn compute_run_record_hash(v: &Value) -> String {
+    let mut clone = v.clone();
+    if let Value::Object(m) = &mut clone {
+        m.remove("hash");
+    }
+    soro_core::tool::sha256_hex(soro_core::tool::canonical(&clone).to_string().as_bytes())
+}
+
+/// Verify hash chain integrity of a `.soro/runs/<id>.jsonl` log. Returns number of verified records.
+pub fn verify_run_log(path: &Path) -> Result<usize> {
+    let raw = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut expected_prev = "0".repeat(64);
+    let mut expected_seq = 0u64;
+    let mut count = 0usize;
+    for (idx, line) in raw.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(trimmed)
+            .with_context(|| format!("corrupt JSON in run log line {}", idx + 1))?;
+        let seq = v.get("seq").and_then(Value::as_u64).ok_or_else(|| anyhow::anyhow!("missing seq at line {}", idx + 1))?;
+        let prev = v.get("prev_hash").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("missing prev_hash at line {}", idx + 1))?;
+        let hash = v.get("hash").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("missing hash at line {}", idx + 1))?;
+        if seq != expected_seq {
+            bail!("run log line {}: expected seq {expected_seq}, got {seq}", idx + 1);
+        }
+        if prev != expected_prev {
+            bail!("run log line {}: prev_hash mismatch", idx + 1);
+        }
+        let actual = compute_run_record_hash(&v);
+        if hash != actual {
+            bail!("run log line {}: hash mismatch (tampered record)", idx + 1);
+        }
+        expected_prev = hash.to_string();
+        expected_seq += 1;
+        count += 1;
+    }
+    Ok(count)
 }
 
 const DEFAULT_SYSTEM: &str = "You are an agent that completes the user's task using the tools provided. \
@@ -151,6 +252,247 @@ fn result_text(v: &Value) -> String {
     }
 }
 
+fn build_verify_args(router: &Router, verify_tool: &str, orig_args: &Value) -> Value {
+    let Some(orig_obj) = orig_args.as_object() else {
+        return json!({});
+    };
+    let Some(vtool) = router.tool(verify_tool) else {
+        return json!({});
+    };
+    let Some(props) = vtool.card.input_schema.get("properties").and_then(Value::as_object) else {
+        return orig_args.clone();
+    };
+    let mut out = serde_json::Map::new();
+    for (k, _) in props {
+        if let Some(val) = orig_obj.get(k) {
+            out.insert(k.clone(), val.clone());
+        }
+    }
+    if out.is_empty() {
+        // Common fallback when write took `path`/`file_path`/`target_path` and verify expects one of them.
+        if let Some(first_prop) = props.keys().next() {
+            for candidate in ["path", "file_path", "target_path", "key", "id", "name"] {
+                if let Some(val) = orig_obj.get(candidate) {
+                    out.insert(first_prop.clone(), val.clone());
+                    break;
+                }
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+async fn execute_single_call(
+    state: &ProxyState,
+    router: &Router,
+    cfg: &RunConfig,
+    approval: &Approval,
+    call_name: &str,
+    args: Value,
+    used: &mut BTreeSet<String>,
+    rep: &mut RunReport,
+    log: &mut RunLog,
+    repeats: &mut u32,
+) -> String {
+    match router.tool(call_name) {
+        None => format!("soro: unknown tool `{call_name}`. Use one of the tools offered."),
+        Some(t) => {
+            let writes = t.effect != SideEffect::Read;
+            let policy_dec = state.policy().evaluate(None, call_name, &args, None);
+
+            if let PolicyDecision::Deny { reason, .. } = policy_dec {
+                log.ev("gate", json!({"tool": call_name, "decision": "policy_deny", "reason": reason}));
+                return format!("soro: `{call_name}` denied by [policy]: {reason}. Do not retry it.");
+            }
+
+            let policy_forces_ask = matches!(policy_dec, PolicyDecision::Ask { .. });
+            let policy_allows = matches!(policy_dec, PolicyDecision::Allow { .. });
+            let requires_approval = writes || policy_forces_ask;
+
+            let approved = !requires_approval
+                || approval.yes_all
+                || approval.yes_for.iter().any(|y| y == call_name)
+                || (policy_allows && !approval.plan_only);
+
+            if writes && approval.plan_only {
+                rep.writes_proposed.push(json!({"tool": call_name, "arguments": args}));
+                log.ev("gate", json!({"tool": call_name, "decision": "proposed"}));
+                return format!(
+                    "soro: plan-only mode, `{call_name}` was NOT run. It is recorded as a proposed action for the user. \
+                     Continue with read-only steps or finish."
+                );
+            }
+            if requires_approval && !approved && !(approval.interactive && ask_user(call_name, &args)) {
+                rep.writes_declined.push(call_name.to_string());
+                log.ev("gate", json!({"tool": call_name, "decision": "declined"}));
+                return format!(
+                    "soro: the user did not approve `{call_name}`; it was NOT run. Do not retry it; continue without it \
+                     or explain what you would need."
+                );
+            }
+
+            if requires_approval {
+                log.ev("gate", json!({"tool": call_name, "decision": "approved"}));
+            }
+            used.insert(call_name.to_string());
+            match state.call_with_approval(call_name, args.clone(), approved).await {
+                Ok(r) => {
+                    let mut text = result_text(&r);
+                    let ok = r.get("isError").and_then(Value::as_bool) != Some(true);
+                    let guard_replay = r.pointer("/_meta/soro~1guard/replay").is_some();
+                    if writes && ok && !guard_replay {
+                        rep.writes_run.push(call_name.to_string());
+                    }
+                    log.ev(
+                        "tool_result",
+                        json!({"tool": call_name, "ok": ok, "chars": text.len(), "guard_replay": guard_replay}),
+                    );
+                    if text.contains("with identical arguments and nothing else changed") {
+                        *repeats = (*repeats).max(2);
+                    }
+
+                    // `[run.verify]` read-back verification after successful fresh mutating call.
+                    if writes && ok && !guard_replay {
+                        if let Some(verify_tool) = cfg.verify.get(call_name) {
+                            let vargs = build_verify_args(router, verify_tool, &args);
+                            let (vok, vnote) = match state.call(verify_tool, vargs).await {
+                                Ok(vr) => {
+                                    let v_is_ok = vr.get("isError").and_then(Value::as_bool) != Some(true);
+                                    let vtxt = cut(&result_text(&vr), 400);
+                                    (v_is_ok, vtxt)
+                                }
+                                Err((_, vm)) => (false, format!("verify error: {vm}")),
+                            };
+                            let vrec = json!({
+                                "tool": call_name,
+                                "verify_tool": verify_tool,
+                                "ok": vok,
+                                "excerpt": vnote,
+                            });
+                            rep.verifications.push(vrec.clone());
+                            log.ev("verify", vrec);
+                            text.push_str(&format!("\n[soro verify `{verify_tool}` ok={vok}: {vnote}]"));
+                        }
+                    }
+
+                    cut(&text, cfg.max_result_chars)
+                }
+                Err((_, m)) => format!("soro: {m}"),
+            }
+        }
+    }
+}
+
+struct ResumedState {
+    task: String,
+    messages: Vec<Value>,
+    used: BTreeSet<String>,
+    steps: u32,
+    tool_calls: u32,
+    writes_run: Vec<String>,
+    writes_declined: Vec<String>,
+    writes_proposed: Vec<Value>,
+    verifications: Vec<Value>,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    last_goal: String,
+    seq: u64,
+    last_hash: String,
+}
+
+fn load_resumed_state(log_path: &Path) -> Result<ResumedState> {
+    let n = verify_run_log(log_path)?;
+    if n == 0 {
+        bail!("cannot resume empty run log {}", log_path.display());
+    }
+    let raw = std::fs::read_to_string(log_path)?;
+    let mut task = None;
+    let mut messages = Vec::new();
+    let mut used = BTreeSet::new();
+    let mut steps = 0u32;
+    let mut tool_calls = 0u32;
+    let writes_run = Vec::new();
+    let mut writes_declined = Vec::new();
+    let mut writes_proposed = Vec::new();
+    let mut verifications = Vec::new();
+    let mut prompt_tokens = 0u64;
+    let mut completion_tokens = 0u64;
+    let mut last_goal = String::new();
+    let mut last_hash = "0".repeat(64);
+    let mut seq = 0u64;
+
+    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+        let v: Value = serde_json::from_str(line)?;
+        seq = v.get("seq").and_then(Value::as_u64).unwrap_or(seq) + 1;
+        if let Some(h) = v.get("hash").and_then(Value::as_str) {
+            last_hash = h.to_string();
+        }
+        match v.get("event").and_then(Value::as_str) {
+            Some("start") => {
+                if let Some(t) = v.get("task").and_then(Value::as_str) {
+                    task = Some(t.to_string());
+                }
+            }
+            Some("msg") => {
+                if let Some(m) = v.get("message") {
+                    if m.get("role").and_then(Value::as_str) == Some("assistant") {
+                        if let Some(c) = m.get("content").and_then(Value::as_str) {
+                            if !c.is_empty() {
+                                last_goal = c.to_string();
+                            }
+                        }
+                    }
+                    messages.push(m.clone());
+                }
+            }
+            Some("step") => {
+                steps = v.get("step").and_then(Value::as_u64).map(|x| x as u32).unwrap_or(steps + 1);
+            }
+            Some("usage") => {
+                prompt_tokens += v.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+                completion_tokens += v.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0);
+            }
+            Some("tool_result") => {
+                tool_calls += 1;
+                if let Some(t) = v.get("tool").and_then(Value::as_str) {
+                    used.insert(t.to_string());
+                }
+            }
+            Some("verify") => {
+                verifications.push(v.clone());
+            }
+            Some("gate") => {
+                if let Some(t) = v.get("tool").and_then(Value::as_str) {
+                    used.insert(t.to_string());
+                    match v.get("decision").and_then(Value::as_str) {
+                        Some("declined") => writes_declined.push(t.to_string()),
+                        Some("proposed") => writes_proposed.push(json!({"tool": t})),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(ResumedState {
+        task: task.ok_or_else(|| anyhow::anyhow!("missing start event in {}", log_path.display()))?,
+        messages,
+        used,
+        steps,
+        tool_calls,
+        writes_run,
+        writes_declined,
+        writes_proposed,
+        verifications,
+        prompt_tokens,
+        completion_tokens,
+        last_goal,
+        seq,
+        last_hash,
+    })
+}
+
 pub async fn run_task(
     state: Arc<ProxyState>,
     router_raw: Option<&Value>,
@@ -159,34 +501,154 @@ pub async fn run_task(
     task: &str,
     runs_dir: &Path,
 ) -> Result<RunReport> {
-    let started = Instant::now();
-    let id = format!("run-{}", soro_core::wal::now_ms());
-    let log_path = runs_dir.join(format!("{id}.jsonl"));
-    let mut log = RunLog::open(&log_path)?;
-    let router = Router::new(router_config(router_raw)?, state.route_tools());
-    log.ev("start", json!({"id": id, "task": task, "model": cfg.model.model, "tools_in_catalog": router.len()}));
+    run_task_with_resume(state, router_raw, cfg, approval, task, runs_dir, None).await
+}
 
-    let mut messages = vec![
-        json!({"role": "system", "content": cfg.system_prompt.clone().unwrap_or_else(|| DEFAULT_SYSTEM.to_string())}),
-        json!({"role": "user", "content": task}),
-    ];
-    let mut used: BTreeSet<String> = BTreeSet::new();
-    let mut rep = RunReport {
-        id: id.clone(),
-        outcome: Outcome::Error { detail: "not started".into() },
-        steps: 0,
-        tool_calls: 0,
-        writes_run: vec![],
-        writes_declined: vec![],
-        writes_proposed: vec![],
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        log: log_path.clone(),
-    };
+pub async fn run_task_with_resume(
+    state: Arc<ProxyState>,
+    router_raw: Option<&Value>,
+    cfg: RunConfig,
+    approval: Approval,
+    task: &str,
+    runs_dir: &Path,
+    resume: Option<&str>,
+) -> Result<RunReport> {
+    run_task_with_options(state, router_raw, cfg, approval, task, runs_dir, resume, false).await
+}
+
+pub async fn run_task_with_options(
+    state: Arc<ProxyState>,
+    router_raw: Option<&Value>,
+    cfg: RunConfig,
+    approval: Approval,
+    task: &str,
+    runs_dir: &Path,
+    resume: Option<&str>,
+    ephemeral: bool,
+) -> Result<RunReport> {
+    if resume.is_some() && ephemeral {
+        bail!("cannot combine `--resume` with `--ephemeral`");
+    }
+    let started = Instant::now();
+    let router = Router::new(router_config(router_raw)?, state.route_tools());
+
+    let (id, _log_path, mut log, effective_task, mut messages, mut used, mut rep, mut last_goal) =
+        if let Some(resume_id) = resume {
+            let clean_id = resume_id.trim_end_matches(".jsonl");
+            let log_path = runs_dir.join(format!("{clean_id}.jsonl"));
+            let rs = load_resumed_state(&log_path)?;
+            let mut log = RunLog::open_existing(&log_path, rs.seq, rs.last_hash)?;
+            log.ev("resume", json!({"id": clean_id, "prior_steps": rs.steps, "prior_messages": rs.messages.len()}));
+            let rep = RunReport {
+                id: clean_id.to_string(),
+                outcome: Outcome::Error { detail: "not started".into() },
+                steps: rs.steps,
+                tool_calls: rs.tool_calls,
+                writes_run: rs.writes_run,
+                writes_declined: rs.writes_declined,
+                writes_proposed: rs.writes_proposed,
+                verifications: rs.verifications,
+                resumed_from: Some(clean_id.to_string()),
+                prompt_tokens: rs.prompt_tokens,
+                completion_tokens: rs.completion_tokens,
+                log: Some(log_path.clone()),
+            };
+            (clean_id.to_string(), Some(log_path), log, rs.task, rs.messages, rs.used, rep, rs.last_goal)
+        } else {
+            let id = format!("run-{}", soro_core::wal::now_ms());
+            let (log_path, mut log) = if ephemeral {
+                (None, RunLog::disabled())
+            } else {
+                let lp = runs_dir.join(format!("{id}.jsonl"));
+                let lg = RunLog::open_new(&lp)?;
+                (Some(lp), lg)
+            };
+            log.ev("start", json!({"id": id, "task": task, "model": cfg.model.model, "tools_in_catalog": router.len()}));
+            let sys_msg = json!({"role": "system", "content": cfg.system_prompt.clone().unwrap_or_else(|| DEFAULT_SYSTEM.to_string())});
+            let usr_msg = json!({"role": "user", "content": task});
+            log.ev("msg", json!({"message": sys_msg}));
+            log.ev("msg", json!({"message": usr_msg}));
+            let rep = RunReport {
+                id: id.clone(),
+                outcome: Outcome::Error { detail: "not started".into() },
+                steps: 0,
+                tool_calls: 0,
+                writes_run: vec![],
+                writes_declined: vec![],
+                writes_proposed: vec![],
+                verifications: vec![],
+                resumed_from: None,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                log: log_path.clone(),
+            };
+            (id, log_path, log, task.to_string(), vec![sys_msg, usr_msg], BTreeSet::new(), rep, String::new())
+        };
+
     let mut last_sig: Option<String> = None;
     let mut repeats = 0u32;
     let mut nudged = false;
-    let mut last_goal = String::new();
+
+    // On `--resume`, finish any dangling tool_calls from an interrupted final assistant turn before polling the LLM again.
+    if resume.is_some() {
+        let mut answered_ids: BTreeSet<String> = BTreeSet::new();
+        for m in &messages {
+            if m.get("role").and_then(Value::as_str) == Some("tool") {
+                if let Some(tid) = m.get("tool_call_id").and_then(Value::as_str) {
+                    answered_ids.insert(tid.to_string());
+                }
+            }
+        }
+        let pending_calls: Vec<(String, String, String)> = messages
+            .last()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+            .and_then(|m| m.get("tool_calls"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|tc| {
+                let cid = tc.get("id").and_then(Value::as_str)?.to_string();
+                if answered_ids.contains(&cid) {
+                    return None;
+                }
+                let f = tc.get("function")?;
+                let name = f.get("name").and_then(Value::as_str)?.to_string();
+                let args = f.get("arguments").and_then(Value::as_str).unwrap_or("{}").to_string();
+                Some((cid, name, args))
+            })
+            .collect();
+
+        for (cid, name, raw_args) in pending_calls {
+            rep.tool_calls += 1;
+            let args: Value = match serde_json::from_str(&raw_args) {
+                Ok(v @ Value::Object(_)) => v,
+                Ok(Value::Null) | Err(_) if raw_args.trim().is_empty() => json!({}),
+                _ => {
+                    let tm = json!({"role": "tool", "tool_call_id": cid,
+                        "content": format!("soro: arguments for `{}` are not a JSON object: {}", name, cut(&raw_args, 200))});
+                    log.ev("msg", json!({"message": tm}));
+                    messages.push(tm);
+                    continue;
+                }
+            };
+            let content = execute_single_call(
+                &state,
+                &router,
+                &cfg,
+                &approval,
+                &name,
+                args,
+                &mut used,
+                &mut rep,
+                &mut log,
+                &mut repeats,
+            )
+            .await;
+            let tm = json!({"role": "tool", "tool_call_id": cid, "content": content});
+            log.ev("msg", json!({"message": tm}));
+            messages.push(tm);
+        }
+    }
 
     let outcome = 'run: loop {
         if rep.steps >= cfg.max_steps {
@@ -200,8 +662,7 @@ pub async fn run_task(
         }
         rep.steps += 1;
 
-        // Tools for this step: shortlist for the task + the model's latest stated sub-goal, plus tools already used.
-        let query = format!("{task}\n{}", cut(&last_goal, 300));
+        let query = format!("{effective_task}\n{}", cut(&last_goal, 300));
         let (stage, cands) = router.candidates(&query, cfg.tools_per_step);
         let mut offered: Vec<String> = cands.iter().map(|c| c.name.clone()).collect();
         for u in &used {
@@ -218,7 +679,6 @@ pub async fn run_task(
             })
             .collect();
 
-        // Older tool results are cut harder (simple compaction).
         let n = messages.len();
         let ctx: Vec<Value> = messages
             .iter()
@@ -236,19 +696,31 @@ pub async fn run_task(
 
         log.ev("step", json!({"step": rep.steps, "shortlist_stage": stage, "tools_offered": offered}));
         let mcfg = cfg.model.clone();
-        let reply = match tokio::task::spawn_blocking(move || llm::chat(&mcfg, &ctx, &tool_defs)).await? {
+        let max_retries = cfg.max_retries;
+        let backoff_ms = cfg.retry_backoff_ms;
+        let reply = match tokio::task::spawn_blocking(move || {
+            llm::chat_with_retry(&mcfg, &ctx, &tool_defs, max_retries, backoff_ms)
+        })
+        .await?
+        {
             Ok(r) => r,
             Err(e) => break Outcome::Error { detail: format!("model call failed: {e:#}") },
         };
         rep.prompt_tokens += reply.prompt_tokens;
         rep.completion_tokens += reply.completion_tokens;
+        log.ev("usage", json!({"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens}));
         if !reply.reasoning.is_empty() {
             log.ev("reasoning", json!({"step": rep.steps, "text": reply.reasoning}));
         }
-        log.ev("assistant", json!({"step": rep.steps, "content": reply.content,
-            "tool_calls": reply.tool_calls.iter().map(|c| json!({"name": c.name, "arguments": c.arguments})).collect::<Vec<_>>()}));
+        log.ev(
+            "assistant",
+            json!({
+                "step": rep.steps,
+                "content": reply.content,
+                "tool_calls": reply.tool_calls.iter().map(|c| json!({"name": c.name, "arguments": c.arguments})).collect::<Vec<_>>()
+            }),
+        );
 
-        // Assistant message goes back without thinking.
         let mut am = json!({"role": "assistant", "content": reply.content});
         if !reply.tool_calls.is_empty() {
             am["tool_calls"] = reply
@@ -257,6 +729,7 @@ pub async fn run_task(
                 .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}))
                 .collect();
         }
+        log.ev("msg", json!({"message": am}));
         messages.push(am);
         if !reply.content.is_empty() {
             last_goal = reply.content.clone();
@@ -272,8 +745,10 @@ pub async fn run_task(
                 Ok(v @ Value::Object(_)) => v,
                 Ok(Value::Null) | Err(_) if call.arguments.trim().is_empty() => json!({}),
                 _ => {
-                    messages.push(json!({"role": "tool", "tool_call_id": call.id,
-                        "content": format!("soro: arguments for `{}` are not a JSON object: {}", call.name, cut(&call.arguments, 200))}));
+                    let tm = json!({"role": "tool", "tool_call_id": call.id,
+                        "content": format!("soro: arguments for `{}` are not a JSON object: {}", call.name, cut(&call.arguments, 200))});
+                    log.ev("msg", json!({"message": tm}));
+                    messages.push(tm);
                     continue;
                 }
             };
@@ -285,65 +760,58 @@ pub async fn run_task(
                 last_sig = Some(sig);
             }
 
-            let content = match router.tool(&call.name) {
-                None => format!("soro: unknown tool `{}`. Use one of the tools offered.", call.name),
-                Some(t) => {
-                    let writes = t.effect != SideEffect::Read;
-                    let approved = !writes || approval.yes_all || approval.yes_for.iter().any(|y| y == &call.name);
-                    if writes && approval.plan_only {
-                        rep.writes_proposed.push(json!({"tool": call.name, "arguments": args}));
-                        log.ev("gate", json!({"tool": call.name, "decision": "proposed"}));
-                        format!("soro: plan-only mode, `{}` was NOT run. It is recorded as a proposed action for the user. \
-                                 Continue with read-only steps or finish.", call.name)
-                    } else if writes && !approved && !(approval.interactive && ask_user(&call.name, &args)) {
-                        rep.writes_declined.push(call.name.clone());
-                        log.ev("gate", json!({"tool": call.name, "decision": "declined"}));
-                        format!("soro: the user did not approve `{}`; it was NOT run. Do not retry it; continue without it \
-                                 or explain what you would need.", call.name)
-                    } else {
-                        if writes {
-                            log.ev("gate", json!({"tool": call.name, "decision": "approved"}));
-                        }
-                        used.insert(call.name.clone());
-                        match state.call(&call.name, args.clone()).await {
-                            Ok(r) => {
-                                let text = result_text(&r);
-                                let ok = r.get("isError").and_then(Value::as_bool) != Some(true);
-                                if writes && ok {
-                                    rep.writes_run.push(call.name.clone());
-                                }
-                                log.ev("tool_result", json!({"tool": call.name, "ok": ok, "chars": text.len(),
-                                    "guard_replay": r.pointer("/_meta/soro~1guard/replay").is_some()}));
-                                if text.contains("with identical arguments and nothing else changed") {
-                                    repeats = repeats.max(2); // guard says no progress
-                                }
-                                cut(&text, cfg.max_result_chars)
-                            }
-                            Err((_, m)) => format!("soro: {m}"),
-                        }
-                    }
-                }
-            };
-            messages.push(json!({"role": "tool", "tool_call_id": call.id, "content": content}));
+            let content = execute_single_call(
+                &state,
+                &router,
+                &cfg,
+                &approval,
+                &call.name,
+                args,
+                &mut used,
+                &mut rep,
+                &mut log,
+                &mut repeats,
+            )
+            .await;
+            let tm = json!({"role": "tool", "tool_call_id": call.id, "content": content});
+            log.ev("msg", json!({"message": tm}));
+            messages.push(tm);
         }
 
         if repeats >= 2 {
             if nudged {
-                break 'run Outcome::Stuck { detail: format!("repeated the same call after a warning: {}", last_sig.clone().unwrap_or_default()) };
+                break 'run Outcome::Stuck {
+                    detail: format!("repeated the same call after a warning: {}", last_sig.clone().unwrap_or_default()),
+                };
             }
             nudged = true;
             log.ev("stuck_warning", json!({"signature": last_sig}));
-            messages.push(json!({"role": "user", "content":
+            let nudge_msg = json!({"role": "user", "content":
                 "soro: you are repeating the same tool call and it is not making progress. Stop calling it. \
-                 Summarise what you found so far and give your final answer, or say what is blocking you."}));
+                 Summarise what you found so far and give your final answer, or say what is blocking you."});
+            log.ev("msg", json!({"message": nudge_msg}));
+            messages.push(nudge_msg);
         }
     };
 
     rep.outcome = outcome;
-    log.ev("end", json!({"outcome": rep.outcome, "steps": rep.steps, "tool_calls": rep.tool_calls,
-        "writes_run": rep.writes_run, "writes_declined": rep.writes_declined, "writes_proposed": rep.writes_proposed,
-        "prompt_tokens": rep.prompt_tokens, "completion_tokens": rep.completion_tokens,
-        "wall_ms": started.elapsed().as_millis() as u64}));
+    log.ev(
+        "end",
+        json!({
+            "outcome": rep.outcome,
+            "steps": rep.steps,
+            "tool_calls": rep.tool_calls,
+            "writes_run": rep.writes_run,
+            "writes_declined": rep.writes_declined,
+            "writes_proposed": rep.writes_proposed,
+            "verifications": rep.verifications,
+            "resumed_from": rep.resumed_from,
+            "prompt_tokens": rep.prompt_tokens,
+            "completion_tokens": rep.completion_tokens,
+            "wall_ms": started.elapsed().as_millis() as u64
+        }),
+    );
+    let _ = id;
     Ok(rep)
 }
 
@@ -353,4 +821,29 @@ fn ask_user(tool: &str, args: &Value) -> bool {
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).is_ok() && matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_log_hash_chain_detects_tampering() {
+        let dir = std::env::temp_dir().join(format!("soro-runlog-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("run-1.jsonl");
+        {
+            let mut log = RunLog::open_new(&p).unwrap();
+            log.ev("start", json!({"id": "run-1", "task": "demo"}));
+            log.ev("step", json!({"step": 1}));
+        }
+        assert_eq!(verify_run_log(&p).unwrap(), 2);
+
+        let lines: Vec<String> = std::fs::read_to_string(&p).unwrap().lines().map(str::to_string).collect();
+        let tampered = lines[0].replace("demo", "evil");
+        std::fs::write(&p, format!("{tampered}\n{}\n", lines[1])).unwrap();
+        assert!(verify_run_log(&p).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

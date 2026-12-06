@@ -1550,12 +1550,14 @@ version = "0.3.0-dev"
 dependencies = [
  "anyhow",
  "clap",
+ "serde",
  "serde_json",
  "soro-core",
  "soro-mcp",
  "soro-route",
  "soro-run",
  "tokio",
+ "toml",
 ]
 
 [[package]]

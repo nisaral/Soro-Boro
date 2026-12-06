@@ -39,6 +39,7 @@ pub struct ProxyState {
     call_timeout: Duration,
     wal_results: ResultPolicy,
     mode: ProxyMode,
+    policy: soro_core::PolicyConfig,
     /// Mode B search over visible tools (MiniLM if available, else BM25).
     router: Option<Router>,
 }
@@ -143,6 +144,7 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
         call_timeout,
         wal_results: cfg.trace.wal_results,
         mode: cfg.proxy.mode,
+        policy: cfg.policy.clone(),
         router: if cfg.proxy.mode == ProxyMode::Find { Some(build_router(cfg, tools_for_index)?) } else { None },
     })
 }
@@ -176,10 +178,19 @@ fn meta_tools() -> Value {
 }
 
 impl ProxyState {
-    /// In-process tool call for embedded harnesses (`soro run`): same lock, guard, WAL and trace path
-    /// as an MCP `tools/call`.
+    /// In-process tool call for direct callers: enforces `[policy]` including fail-closed `Ask`.
     pub async fn call(&self, name: &str, arguments: Value) -> std::result::Result<Value, (i64, String)> {
-        self.call_tool(&json!({"name": name, "arguments": arguments})).await
+        self.call_tool_inner(&json!({"name": name, "arguments": arguments}), false).await
+    }
+
+    /// In-process tool call for embedded harnesses (`soro run`) after interactive/flag confirmation.
+    pub async fn call_with_approval(
+        &self,
+        name: &str,
+        arguments: Value,
+        policy_ask_approved: bool,
+    ) -> std::result::Result<Value, (i64, String)> {
+        self.call_tool_inner(&json!({"name": name, "arguments": arguments}), policy_ask_approved).await
     }
 
     /// Visible (not lock-blocked) tools, for building a router.
@@ -193,6 +204,11 @@ impl ProxyState {
 
     pub fn trace_event(&self, kind: &str, fields: Value) {
         self.trace.event(kind, fields);
+    }
+
+    /// Active `[policy]` configuration for callers sharing this gateway (e.g. `soro run`).
+    pub fn policy(&self) -> &soro_core::PolicyConfig {
+        &self.policy
     }
 
     fn find_tools(&self, args: &Value) -> Value {
@@ -238,6 +254,10 @@ impl ProxyState {
     }
 
     async fn call_tool(&self, params: &Value) -> std::result::Result<Value, (i64, String)> {
+        self.call_tool_inner(params, false).await
+    }
+
+    async fn call_tool_inner(&self, params: &Value, policy_ask_approved: bool) -> std::result::Result<Value, (i64, String)> {
         let name = params.get("name").and_then(Value::as_str).ok_or((-32602, "missing tool name".to_string()))?;
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let Some(tool) = self.tools.get(name) else {
@@ -247,6 +267,27 @@ impl ProxyState {
         if let Some(why) = &tool.blocked {
             self.trace.event("call_blocked", json!({"tool": name, "reason": "lock", "detail": why}));
             return Ok(tool_error(format!("soro: `{name}` is blocked: {why}. Ask the user to review it with `soro lock --diff`.")));
+        }
+
+        match self.policy.evaluate(Some(server), name, &args, None) {
+            soro_core::PolicyDecision::Deny { rule_index, reason } => {
+                self.trace.event(
+                    "call_blocked",
+                    json!({"tool": name, "reason": "policy", "rule_index": rule_index, "detail": reason}),
+                );
+                return Ok(tool_error(format!("soro: `{name}` denied by [policy]: {reason}")));
+            }
+            soro_core::PolicyDecision::Ask { rule_index, reason } if !policy_ask_approved => {
+                self.trace.event(
+                    "call_blocked",
+                    json!({"tool": name, "reason": "policy_ask", "rule_index": rule_index, "detail": reason}),
+                );
+                return Ok(tool_error(format!(
+                    "soro: `{name}` requires interactive confirmation under [policy] ({reason}), \
+                     which is unavailable in `soro proxy`. Use `soro run` or update `[policy]` in soro.toml."
+                )));
+            }
+            _ => {}
         }
 
         let key = Guard::call_key(server, upstream_tool, &args);

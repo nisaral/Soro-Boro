@@ -19,6 +19,12 @@ class Model(BaseHTTPRequestHandler):
         task = msgs[1]["content"]
         tools_done = [m for m in msgs if m["role"] == "tool"]
         last = tools_done[-1]["content"] if tools_done else ""
+        if "RETRY_ONCE" in task and len([r for r in requests_seen if "RETRY_ONCE" in r["messages"][1]["content"]]) == 1:
+            self.send_response(429); self.send_header("Retry-After", "0"); self.end_headers(); self.wfile.write(b"rate limit")
+            return
+        if "CRASH_BEFORE_FINAL" in task and len(tools_done) == 2 and not os.environ.get("ALLOW_FINAL_AFTER_CRASH"):
+            self.send_response(503); self.end_headers(); self.wfile.write(b"temporary outage")
+            return
         msg = {"role": "assistant", "content": ""}
         if "LOOPDIFF" in task:
             msg["tool_calls"] = [tc("shop__get_order", {"order": f"o{len(tools_done)}"})]
@@ -107,4 +113,42 @@ d = setup()
 r = run(d, "LOOPDIFF check all orders")
 check(r["outcome"] == {"status": "budget", "which": "max_steps (6)"} and r["steps"] == 6, "step budget enforced")
 check(r["prompt_tokens"] == 600 and r["completion_tokens"] == 120, "token usage accounted")
+
+# 6. Retry on transient HTTP 429
+d = setup("max_retries = 2\nretry_backoff_ms = 20\n")
+r = run(d, "RETRY_ONCE Refund order o1", "--yes-for", "shop__refund")
+check(r["outcome"]["status"] == "done" and "Refund done" in r["outcome"]["answer"], "HTTP 429 retried and succeeded")
+
+# 7. [run.verify] read-back after mutating call
+d = setup('\n[run.verify]\n"shop__refund" = "shop__get_order"\n')
+r = run(d, "Refund order o1", "--yes-for", "shop__refund")
+check(len(r.get("verifications", [])) == 1 and r["verifications"][0]["verify_tool"] == "shop__get_order" and r["verifications"][0]["ok"],
+      "[run.verify] ran read-back after refund")
+
+# 8. [policy] deny overrides --yes-for
+d = setup('\n[[policy.rule]]\ntool = "shop__refund"\naction = "deny"\nreason = "refund freeze"\n')
+r = run(d, "Refund order o1", "--yes-for", "shop__refund")
+check(r["writes_run"] == [] and "denied by [policy]" in r["outcome"]["answer"], "[policy] deny blocks --yes-for refund")
+
+# 9. --resume after mid-run LLM 503 outage finishes without duplicating writes
+d = setup("max_retries = 0\n")
+r_err = run(d, "CRASH_BEFORE_FINAL Refund order o1", "--yes-for", "shop__refund")
+check(r_err["outcome"]["status"] == "error" and r_err["writes_run"] == ["shop__refund"], "pre-crash run completed refund then errored on final LLM call")
+os.environ["ALLOW_FINAL_AFTER_CRASH"] = "1"
+p_res = subprocess.run([SORO, "-c", str(d / "soro.toml"), "run", "--resume", r_err["id"], "--yes-for", "shop__refund", "--json"],
+                       capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+r_res = json.loads(p_res.stdout) if p_res.returncode == 0 else {}
+wal_outcomes = [json.loads(l) for l in (d / ".soro" / "wal.jsonl").read_text(encoding="utf-8").splitlines()
+                if json.loads(l).get("kind") == "outcome" and json.loads(l).get("tool") == "refund"]
+check(r_res.get("resumed_from") == r_err["id"] and r_res.get("outcome", {}).get("status") == "done" and len(wal_outcomes) == 1,
+      f"--resume completed with 1 WAL outcome (resumed={r_res.get('resumed_from')}, outcomes={len(wal_outcomes)})")
+
+# 10. --ephemeral writes no plaintext run logs into .soro/runs/
+d = setup()
+r_eph = run(d, "Refund order o1", "--ephemeral")
+runs_dir = d / ".soro" / "runs"
+saved_runs = list(runs_dir.glob("*.jsonl")) if runs_dir.exists() else []
+check(r_eph["outcome"]["status"] == "done" and r_eph["log"] is None and len(saved_runs) == 0,
+      f"--ephemeral omitted .soro/runs log (log={r_eph['log']}, files={len(saved_runs)})")
+
 print("ALL PASS" if ok else "SOME FAILED"); sys.exit(0 if ok else 1)

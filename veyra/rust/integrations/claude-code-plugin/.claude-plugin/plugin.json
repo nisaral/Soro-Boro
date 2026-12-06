@@ -1,0 +1,8 @@
+{
+  "name": "soro",
+  "version": "0.3.0",
+  "description": "Soro tool-call firewall and router: MCP rug-pull pinning, duplicate-mutation guard, hash-chained WAL audit, and PreToolUse/PostToolUse gating.",
+  "author": {
+    "name": "Soro Contributors"
+  }
+}

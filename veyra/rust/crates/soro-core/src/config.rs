@@ -57,6 +57,9 @@ pub struct ServerConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Optional gitignored dotenv file (e.g. `.soro/env/<server>.env`) loaded before `env`.
+    #[serde(default)]
+    pub env_file: Option<PathBuf>,
     #[serde(default)]
     pub trust: Trust,
 }
@@ -173,6 +176,10 @@ pub struct Config {
     pub lock: LockConfig,
     #[serde(default)]
     pub trace: TraceConfig,
+    #[serde(default)]
+    pub hook: crate::hook::HookConfig,
+    #[serde(default)]
+    pub policy: crate::policy::PolicyConfig,
 }
 
 impl Config {
@@ -199,9 +206,16 @@ impl Config {
             } else if cfg.router.is_none() {
                 cfg.router = Some(serde_json::json!({"embed_cache": dir.join(".soro/embeddings.json").to_string_lossy()}));
             }
-            for p in [&mut cfg.lock.path, &mut cfg.trace.path, &mut cfg.trace.wal] {
+            for p in [&mut cfg.lock.path, &mut cfg.trace.path, &mut cfg.trace.wal, &mut cfg.hook.state_path] {
                 if p.is_relative() {
                     *p = dir.join(&*p);
+                }
+            }
+            for s in &mut cfg.servers {
+                if let Some(ef) = s.env_file.as_mut() {
+                    if ef.is_relative() {
+                        *ef = dir.join(&*ef);
+                    }
                 }
             }
         }

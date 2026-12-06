@@ -30,7 +30,12 @@ impl Upstream {
     /// Spawn the server, run the MCP handshake, and return a ready client.
     pub async fn spawn(cfg: &ServerConfig, timeout: Duration) -> Result<Self> {
         let mut cmd = Command::new(&cfg.command);
+        let file_env = match &cfg.env_file {
+            Some(path) => parse_env_file(path)?,
+            None => Vec::new(),
+        };
         cmd.args(&cfg.args)
+            .envs(file_env)
             .envs(&cfg.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -154,3 +159,31 @@ impl std::fmt::Display for RpcError {
     }
 }
 impl std::error::Error for RpcError {}
+
+fn parse_env_file(path: &std::path::Path) -> Result<Vec<(String, String)>> {
+    let raw = std::fs::read_to_string(path).with_context(|| format!("reading env_file {}", path.display()))?;
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let mut s = line.trim();
+        if s.is_empty() || s.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix("export ") {
+            s = rest.trim();
+        }
+        let Some((k, v)) = s.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_string();
+        let val_trimmed = v.trim();
+        let val = if val_trimmed.starts_with('"') && val_trimmed.ends_with('"') && val_trimmed.len() >= 2 {
+            serde_json::from_str::<String>(val_trimmed).unwrap_or_else(|_| val_trimmed[1..val_trimmed.len() - 1].to_string())
+        } else if val_trimmed.starts_with('\'') && val_trimmed.ends_with('\'') && val_trimmed.len() >= 2 {
+            val_trimmed[1..val_trimmed.len() - 1].to_string()
+        } else {
+            val_trimmed.to_string()
+        };
+        out.push((key, val));
+    }
+    Ok(out)
+}

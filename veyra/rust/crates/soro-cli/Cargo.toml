@@ -23,6 +23,8 @@ soro-run = { path = "../soro-run", optional = true }
 soro-core = { path = "../soro-core" }
 soro-mcp = { path = "../soro-mcp" }
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 tokio.workspace = true
 clap.workspace = true

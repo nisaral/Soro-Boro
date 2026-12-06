@@ -17,6 +17,9 @@ use soro_mcp::proxy::{build_state, serve_stdio};
 use soro_mcp::namespaced;
 use soro_mcp::upstream::Upstream;
 
+mod client_cmd;
+mod hook_cmd;
+
 #[derive(Parser)]
 #[command(name = "soro", version, about = "Guarded, pinned MCP proxy for coding agents")]
 struct Cli {
@@ -85,7 +88,8 @@ enum Cmd {
     /// through soro's lock, guard and WAL; tools that change things need approval.
     #[cfg(feature = "agent")]
     Run {
-        /// The task, in plain words.
+        /// The task, in plain words (optional when --resume is given).
+        #[arg(default_value = "")]
         task: String,
         /// Approve every write without asking.
         #[arg(long)]
@@ -96,6 +100,12 @@ enum Cmd {
         /// Run reads only; record writes as proposals.
         #[arg(long)]
         plan_only: bool,
+        /// Resume an interrupted run ID from `.soro/runs/<RUN_ID>.jsonl`.
+        #[arg(long, value_name = "RUN_ID")]
+        resume: Option<String>,
+        /// Do not persist conversation/arg run logs to `.soro/runs/`.
+        #[arg(long, alias = "no-save-run")]
+        ephemeral: bool,
         /// Print the run report as JSON.
         #[arg(long)]
         json: bool,
@@ -105,12 +115,63 @@ enum Cmd {
         #[command(subcommand)]
         cmd: WalCmd,
     },
+    /// Evaluate `[policy]` rules.
+    Policy {
+        #[command(subcommand)]
+        cmd: PolicyCmd,
+    },
+    /// Gate a coding-agent tool lifecycle hook on stdin/stdout (`PreToolUse` / `PostToolUse`).
+    Hook {
+        harness: hook_cmd::Harness,
+        #[arg(long)]
+        stage: Option<hook_cmd::StageArg>,
+    },
+    /// Initialize Soro proxy & hooks for a coding-agent client (migrating MCP configs safely with backup).
+    Init {
+        client: client_cmd::Client,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long)]
+        soro_bin: Option<String>,
+        /// Copy raw server env values directly into soro.toml instead of gitignored `.soro/env/`.
+        #[arg(long)]
+        copy_env: bool,
+    },
+    /// Restore a client's pre-Soro config files byte-for-byte from `.soro/backups/`.
+    Restore {
+        client: client_cmd::Client,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+    },
+    /// Verify Soro integration, lock, hooks, and WAL health for a client.
+    Doctor {
+        client: client_cmd::Client,
+        #[arg(long, default_value = ".")]
+        project_dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        strict: bool,
+    },
 }
 
 #[derive(Subcommand)]
 enum WalCmd {
     /// Verify the hash chain.
     Verify,
+}
+
+#[derive(Subcommand)]
+enum PolicyCmd {
+    /// Replay `.soro/trace.jsonl` (or `--trace`) through `[policy]` rules without running tools.
+    Test {
+        /// Path to a JSONL trace file (defaults to `trace.path` from soro.toml).
+        #[arg(long)]
+        trace: Option<PathBuf>,
+        /// Print full JSON report.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 async fn collect_tools(cfg: &Config) -> Result<Vec<ToolCard>> {
@@ -164,6 +225,15 @@ async fn main() -> Result<()> {
         let tools = tools.as_array().cloned().unwrap_or_default();
         let report = soro_core::audit::audit_tools("file", &tools);
         return print_audit(&[("file".into(), report)], *json, *strict);
+    }
+    match &cli.cmd {
+        Cmd::Hook { harness, stage } => return hook_cmd::run(*harness, *stage, &cli.config),
+        Cmd::Init { client, project_dir, soro_bin, copy_env } => {
+            return client_cmd::run_init(*client, project_dir, soro_bin.as_deref(), *copy_env)
+        }
+        Cmd::Restore { client, project_dir } => return client_cmd::run_restore(*client, project_dir),
+        Cmd::Doctor { client, project_dir, json, strict } => return client_cmd::run_doctor(*client, project_dir, *json, *strict),
+        _ => {}
     }
     let cfg = Config::load(&cli.config)?;
     match cli.cmd {
@@ -306,13 +376,26 @@ async fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(feature = "agent")]
-        Cmd::Run { task, yes, yes_for, plan_only, json } => {
+        Cmd::Run { task, yes, yes_for, plan_only, resume, ephemeral, json } => {
             use std::io::IsTerminal;
+            if task.trim().is_empty() && resume.is_none() {
+                bail!("provide a task or `--resume <RUN_ID>`");
+            }
             let rcfg = soro_run::run_config(cfg.run.as_ref())?;
             let state = build_state(&cfg, Duration::from_secs(30), Duration::from_secs(300)).await?;
             let approval = soro_run::Approval { yes_all: yes, yes_for, plan_only, interactive: std::io::stdin().is_terminal() };
             let runs_dir = cfg.trace.wal.parent().map(|p| p.join("runs")).unwrap_or_else(|| PathBuf::from(".soro/runs"));
-            let rep = soro_run::run_task(Arc::new(state), cfg.router.as_ref(), rcfg, approval, &task, &runs_dir).await?;
+            let rep = soro_run::run_task_with_options(
+                Arc::new(state),
+                cfg.router.as_ref(),
+                rcfg,
+                approval,
+                &task,
+                &runs_dir,
+                resume.as_deref(),
+                ephemeral,
+            )
+            .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
             } else {
@@ -320,10 +403,15 @@ async fn main() -> Result<()> {
                     soro_run::Outcome::Done { answer } => println!("{answer}"),
                     other => println!("soro run stopped: {}", serde_json::to_string(other)?),
                 }
+                let log_desc = rep
+                    .log
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "ephemeral (not saved)".into());
                 eprintln!(
                     "\n[{} steps, {} tool calls, writes run {:?}, declined {:?}, proposed {}; {} tokens; log {}]",
                     rep.steps, rep.tool_calls, rep.writes_run, rep.writes_declined, rep.writes_proposed.len(),
-                    rep.prompt_tokens + rep.completion_tokens, rep.log.display()
+                    rep.prompt_tokens + rep.completion_tokens, log_desc
                 );
             }
             Ok(())
@@ -333,5 +421,33 @@ async fn main() -> Result<()> {
             println!("{}: {n} records, hash chain intact", cfg.trace.wal.display());
             Ok(())
         }
+        Cmd::Policy { cmd: PolicyCmd::Test { trace, json } } => {
+            let trace_path = trace.unwrap_or_else(|| cfg.trace.path.clone());
+            let rep = cfg.policy.replay_trace(&trace_path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "policy test ({}): {} evaluated | allow {} | ask {} | deny {} | default {}",
+                    trace_path.display(),
+                    rep.evaluated,
+                    rep.allowed,
+                    rep.asked,
+                    rep.denied,
+                    rep.defaulted
+                );
+                for f in &rep.findings {
+                    println!(
+                        "  L{:<4} {:<32} {:<7} {}",
+                        f.line,
+                        f.tool,
+                        f.outcome,
+                        f.reason.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+            Ok(())
+        }
+        Cmd::Hook { .. } | Cmd::Init { .. } | Cmd::Restore { .. } | Cmd::Doctor { .. } => unreachable!(),
     }
 }
