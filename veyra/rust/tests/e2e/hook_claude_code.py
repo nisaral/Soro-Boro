@@ -15,17 +15,21 @@ def check(cond, what):
     print(("PASS " if cond else "FAIL ") + what)
 
 
-def run_hook(cwd, payload):
+def run_hook(cwd, payload, raw=None, rc=0):
     p = subprocess.run(
         [SORO, "hook", "claude-code"],
-        input=json.dumps(payload),
+        input=raw if raw is not None else json.dumps(payload),
         capture_output=True,
         text=True,
         cwd=str(cwd),
         timeout=30,
     )
-    assert p.returncode == 0, f"hook rc={p.returncode}: {p.stderr}"
-    return json.loads(p.stdout)
+    assert p.returncode == rc, f"hook rc={p.returncode}: {p.stderr}"
+    return json.loads(p.stdout) if rc == 0 else p.stderr
+
+
+def decision(r):
+    return r.get("hookSpecificOutput", {}).get("permissionDecision")  # None = defer to Claude Code
 
 
 d = pathlib.Path(tempfile.mkdtemp(prefix="soro-hook-e2e-"))
@@ -50,7 +54,7 @@ r = run_hook(d, {
 })
 check(r["hookSpecificOutput"]["permissionDecision"] == "deny", "out-of-workspace Write denied")
 
-# 3. PreToolUse: read-only Read allowed
+# 3. PreToolUse: no objection -> no decision emitted (Claude Code's own permissions apply; never widened)
 r = run_hook(d, {
     "session_id": "s1",
     "cwd": str(d),
@@ -58,9 +62,12 @@ r = run_hook(d, {
     "tool_name": "Read",
     "tool_input": {"file_path": "README.md"},
 })
-check(r["hookSpecificOutput"]["permissionDecision"] == "allow", "read-only Read allowed")
+check(decision(r) is None, "read-only Read: defers to Claude Code permissions")
+r = run_hook(d, {"session_id": "s1", "cwd": str(d), "hook_event_name": "PreToolUse",
+                 "tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}})
+check(decision(r) is None, "WebFetch is not auto-allowed past Claude Code's permission prompt")
 
-# 4. PreToolUse: safe Bash requires confirmation (ask), PostToolUse logs WAL, duplicate denied
+# 4. PreToolUse: safe Bash defers, PostToolUse logs WAL, duplicate denied
 bash_payload = {
     "session_id": "s1",
     "cwd": str(d),
@@ -69,7 +76,7 @@ bash_payload = {
     "tool_input": {"command": "cargo check --quiet"},
 }
 r = run_hook(d, bash_payload)
-check(r["hookSpecificOutput"]["permissionDecision"] == "ask", "non-denied Bash asks confirmation")
+check(decision(r) is None, "non-denied Bash defers to Claude Code permissions")
 
 post_ok = dict(bash_payload, hook_event_name="PostToolUse", tool_response={"exitCode": 0, "stdout": "sensitive_token_xyz"})
 run_hook(d, post_ok)
@@ -98,10 +105,31 @@ fail_pre = {
 fail_post = dict(fail_pre, hook_event_name="PostToolUse", tool_response={"exitCode": 1, "stderr": "fail"})
 for _ in range(5):
     r_f = run_hook(d, fail_pre)
-    assert r_f["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert decision(r_f) is None
     run_hook(d, fail_post)
 r_stop = run_hook(d, fail_pre)
 check(r_stop["hookSpecificOutput"]["permissionDecision"] == "deny", "repeated identical failing Bash stopped")
+
+# 5b. Fail closed: a broken PreToolUse payload exits 2 (Claude Code blocks the call); Post exits 1
+err = run_hook(d, None, raw='{"hook_event_name":"PreToolUse","tool_name":"Bash"', rc=2)
+check("blocked" in err, "malformed PreToolUse payload -> exit 2, tool blocked")
+err = run_hook(d, None, raw='{"hook_event_name":"PostToolUse"}', rc=1)
+check("not recorded" in err, "PostToolUse error -> exit 1 (non-blocking)")
+
+# 5c. Parallel hooks (Claude Code runs tool calls concurrently): no crashes, WAL chain intact
+import concurrent.futures as cf
+pd = pathlib.Path(tempfile.mkdtemp(prefix="soro-hook-par-"))
+def par(i):
+    ev = "PreToolUse" if i % 2 == 0 else "PostToolUse"
+    pl = {"session_id": "p", "cwd": str(pd), "hook_event_name": ev, "tool_name": "Edit",
+          "tool_input": {"file_path": str(pd / f"f{i // 2}.txt")}, "tool_response": {"ok": True}}
+    return subprocess.run([SORO, "hook", "claude-code"], input=json.dumps(pl), capture_output=True,
+                          text=True, cwd=str(pd), timeout=60).returncode
+with cf.ThreadPoolExecutor(16) as ex:
+    rcs = list(ex.map(par, range(60)))
+(pd / "soro.toml").write_text("", encoding="utf-8")
+v = subprocess.run([SORO, "-c", str(pd / "soro.toml"), "wal", "verify"], capture_output=True, text=True)
+check(rcs.count(0) == 60 and v.returncode == 0 and "intact" in v.stdout, f"60 parallel hooks: all rc=0, WAL intact ({v.stdout.strip()[-40:]})")
 
 # 6. `soro init claude-code`, `soro doctor claude-code`, `soro restore claude-code`
 proj = pathlib.Path(tempfile.mkdtemp(prefix="soro-init-e2e-"))

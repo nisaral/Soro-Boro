@@ -30,6 +30,33 @@ The routing engine can be MiniLM (built in), any LLM, or our open model **Soro-K
 
 ---
 
+## Status update (2026-12-07)
+
+**Landed in `1532bfa` (user):**
+- `soro hook claude-code` / `generic` (A1/A2);
+- `[policy]` with most-restrictive-wins and `soro policy test` (C2);
+- `soro init/doctor/restore` for 12 clients with a CI matrix (A3);
+- Claude Code plugin skeleton;
+- `soro run` R1: `--resume`, `[run.verify]`, hash-chained run log.
+
+**Review and hardening (this session):**
+1. **Parallel hooks crashed and corrupted the WAL.** With 40 concurrent hook calls (Claude Code runs tool calls in parallel), 31 crashed and `wal verify` failed. Each writer used a stale chain tail. Fixed in `Wal::append`: a sidecar `.lock` file, the tail re-read under the lock, one write per record, and readers take a shared lock. This also covers the proxy and hooks sharing one WAL.
+2. **Hooks failed open.** Any error exited 1, which Claude Code treats as non-blocking, so the tool ran unchecked. PreToolUse errors now exit 2 (blocked, reason on stderr); PostToolUse errors exit 1.
+3. **Hooks widened permissions.**
+   - Read-only tools (including WebFetch) got `permissionDecision: "allow"`, which skips Claude Code's own permission prompt.
+   - Bash and unknown tools always got `ask`, overriding users' allowlists, with a prompt on every MCP call and TodoWrite.
+   - Now Soro emits **no decision** unless it objects (Defer). It emits `allow` only for `[hook] allow_tools` or a `[policy]` allow. Stricter modes are opt-in: `ask_writes`, `bash_default_ask`.
+4. **`soro init` wrote `\\?\C:\…` paths into hook commands.** Shells mangle that prefix; with fail-closed hooks, every call would have been blocked. Fixed with prefix-free canonical paths and shell-neutral quoting (forward slashes); verified under Git Bash and PowerShell.
+
+**Tests now:** 38 unit tests; e2e run 19, route 13, run_agent 21, hook 19 (adds defer, fail-closed and a 60-parallel race), client matrix 14; audit parity and real servers all passing on both builds.
+
+**Open items:**
+- Zero-ML binary is 5.7 MB (was 2.86 MB; target < 5 MB).
+- `cargo clippy` isn't installed in this toolchain.
+- Hook pattern denial is substring-based (`rm -r -f /` variants, scripts, aliases get past it). Document it as a tripwire, not a sandbox.
+- Real-model `soro run` test still pending: no Ollama or API key on this machine. LM Studio's `lms` is installed but no server is running.
+- Repo extraction for open source (§6.1) not started.
+
 ## 2. What is already done
 
 ### 2.1 Timeline (all on branch `upp-p0`)

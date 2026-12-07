@@ -664,7 +664,7 @@ fn is_soro_hook_entry(entry: &Value) -> bool {
 
 pub fn run_init(client: Client, project_dir: &Path, soro_bin: Option<&str>, copy_env: bool) -> Result<()> {
     let spec = client.spec();
-    let abs_proj = std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+    let abs_proj = plain_canonical(project_dir);
     let mut backup_targets = vec![spec.mcp_rel, "soro.toml", ".gitignore"];
     if let Some(h) = spec.hooks_rel {
         backup_targets.push(h);
@@ -725,11 +725,13 @@ pub fn run_init(client: Client, project_dir: &Path, soro_bin: Option<&str>, copy
         if !settings.get("hooks").is_some_and(Value::is_object) {
             settings["hooks"] = json!({});
         }
-        let hook_cmd = format!(
-            "{} -c {} hook claude-code",
-            serde_json::to_string(&bin_cmd)?,
-            serde_json::to_string(&toml_str)?
-        );
+        // Claude Code runs hook commands through a shell (Git Bash or PowerShell on Windows).
+        // Forward-slash paths in plain double quotes mean the same thing in bash, PowerShell and cmd.
+        let shell_path = |p: &str| {
+            let p = if cfg!(windows) { p.replace('\\', "/") } else { p.to_string() };
+            format!("\"{}\"", p.replace('"', "\\\""))
+        };
+        let hook_cmd = format!("{} -c {} hook claude-code", shell_path(&bin_cmd), shell_path(&toml_str));
         let soro_hook_entry = json!({
             "matcher": "",
             "hooks": [{ "type": "command", "command": hook_cmd }]
@@ -759,7 +761,7 @@ pub fn run_init(client: Client, project_dir: &Path, soro_bin: Option<&str>, copy
 
 pub fn run_restore(client: Client, project_dir: &Path) -> Result<()> {
     let spec = client.spec();
-    let abs_proj = std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+    let abs_proj = plain_canonical(project_dir);
     let bdir = backup_dir(&abs_proj, spec.slug);
     let manifest_path = bdir.join("manifest.json");
     if !manifest_path.exists() {
@@ -786,7 +788,7 @@ pub fn run_restore(client: Client, project_dir: &Path) -> Result<()> {
 
 pub fn run_doctor(client: Client, project_dir: &Path, json_out: bool, strict: bool) -> Result<()> {
     let spec = client.spec();
-    let abs_proj = std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+    let abs_proj = plain_canonical(project_dir);
     let mut checks = Vec::new();
 
     // 1. soro.toml check
@@ -1008,5 +1010,32 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&target).unwrap(), seed, "{} restore mismatch", spec.slug);
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// `canonicalize` without the Windows verbatim prefix (backslash backslash `?` backslash, e.g.
+/// `\\?\C:\...`). The path is written into client configs and hook commands, and shells mangle
+/// that prefix, so the hook would not find its config and (failing closed) block every call.
+pub(crate) fn plain_canonical(p: &Path) -> PathBuf {
+    const VERBATIM: &str = "\\\\?\\"; // \\?\
+    const VERBATIM_UNC: &str = "\\\\?\\UNC\\"; // \\?\UNC\
+    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = c.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(VERBATIM_UNC) {
+        PathBuf::from(format!("\\\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(VERBATIM) {
+        PathBuf::from(rest)
+    } else {
+        c
+    }
+}
+
+#[cfg(test)]
+mod plain_canonical_tests {
+    #[test]
+    fn strips_verbatim_prefix() {
+        let p = super::plain_canonical(std::path::Path::new("."));
+        assert!(!p.to_string_lossy().contains('?'), "{}", p.display());
+        assert!(p.is_absolute());
     }
 }

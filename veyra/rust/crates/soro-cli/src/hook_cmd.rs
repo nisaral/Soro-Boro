@@ -105,7 +105,9 @@ pub fn format_claude_output(stage: HookStage, dec: &HookDecision) -> Value {
     match stage {
         HookStage::PreToolUse => {
             let perm = match dec.decision {
-                HookDecisionKind::Allow | HookDecisionKind::Record => "allow",
+                // No opinion: emit no decision so Claude Code's own permission rules apply.
+                HookDecisionKind::Defer | HookDecisionKind::Record => return json!({}),
+                HookDecisionKind::Allow => "allow",
                 HookDecisionKind::Deny => "deny",
                 HookDecisionKind::Ask => "ask",
             };
@@ -130,9 +132,30 @@ pub fn format_claude_output(stage: HookStage, dec: &HookDecision) -> Value {
     }
 }
 
-pub fn run(harness: Harness, stage_override: Option<StageArg>, cli_config: &Path) -> Result<()> {
+/// Run a hook and exit. Errors **fail closed** on PreToolUse: exit code 2, which Claude Code (and
+/// the generic protocol) treats as "block this tool call", with the reason on stderr. Any other
+/// non-zero code would let the tool run unchecked. PostToolUse errors exit 1 (non-blocking).
+pub fn run(harness: Harness, stage_override: Option<StageArg>, cli_config: &Path) -> ! {
     let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw).context("reading hook stdin")?;
+    let read = std::io::stdin().read_to_string(&mut raw);
+    let is_post = match stage_override {
+        Some(s) => s == StageArg::PostToolUse,
+        None => serde_json::from_str::<Value>(raw.trim()).ok().is_some_and(|v| {
+            matches!(v.get("hook_event_name").or_else(|| v.get("stage")).and_then(Value::as_str),
+                Some("PostToolUse" | "post_tool_use"))
+        }),
+    };
+    let res = read.context("reading hook stdin").and_then(|_| run_inner(harness, stage_override, cli_config, &raw));
+    match res {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("soro hook error (tool call {}): {e:#}", if is_post { "not recorded" } else { "blocked" });
+            std::process::exit(if is_post { 1 } else { 2 });
+        }
+    }
+}
+
+fn run_inner(harness: Harness, stage_override: Option<StageArg>, cli_config: &Path, raw: &str) -> Result<()> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         bail!("empty hook stdin payload");

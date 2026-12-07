@@ -227,7 +227,7 @@ async fn main() -> Result<()> {
         return print_audit(&[("file".into(), report)], *json, *strict);
     }
     match &cli.cmd {
-        Cmd::Hook { harness, stage } => return hook_cmd::run(*harness, *stage, &cli.config),
+        Cmd::Hook { harness, stage } => hook_cmd::run(*harness, *stage, &cli.config),
         Cmd::Init { client, project_dir, soro_bin, copy_env } => {
             return client_cmd::run_init(*client, project_dir, soro_bin.as_deref(), *copy_env)
         }

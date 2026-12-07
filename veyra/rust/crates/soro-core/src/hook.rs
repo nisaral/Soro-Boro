@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::guard::{Guard, GuardDecision, SideEffect};
 use crate::trace::Trace;
-use crate::wal::{self, now_ms, Wal};
+use crate::wal::{self, lock_path, now_ms, FileLock, Wal};
 
 const DEFAULT_DENY_BASH_PATTERNS: &[&str] = &[
     "rm -rf /",
@@ -44,9 +44,14 @@ pub struct HookConfig {
     /// Optional explicit write root allowlist; defaults to the event's `cwd` when empty.
     #[serde(default)]
     pub allowed_write_paths: Vec<PathBuf>,
-    /// Require confirmation (`ask`) for non-denied `Bash` commands unless allowlisted.
-    #[serde(default = "d_true")]
+    /// Force a confirmation (`ask`) for non-denied `Bash` commands even where the harness's own
+    /// permission settings would allow them. Off by default: Soro adds denials and otherwise defers
+    /// to the harness's permission system.
+    #[serde(default)]
     pub bash_default_ask: bool,
+    /// Force `ask` for every mutating or unknown tool not allowlisted (stricter than the harness).
+    #[serde(default)]
+    pub ask_writes: bool,
 }
 
 fn d_hook_state() -> PathBuf {
@@ -54,9 +59,6 @@ fn d_hook_state() -> PathBuf {
 }
 fn d_deny_patterns() -> Vec<String> {
     DEFAULT_DENY_BASH_PATTERNS.iter().map(|s| (*s).to_string()).collect()
-}
-fn d_true() -> bool {
-    true
 }
 
 impl Default for HookConfig {
@@ -66,7 +68,8 @@ impl Default for HookConfig {
             deny_bash_patterns: d_deny_patterns(),
             allow_tools: Vec::new(),
             allowed_write_paths: Vec::new(),
-            bash_default_ask: true,
+            bash_default_ask: false,
+            ask_writes: false,
         }
     }
 }
@@ -102,6 +105,9 @@ pub struct ActionEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HookDecisionKind {
+    /// Soro has no objection; the harness's own permission rules decide (never widens access).
+    Defer,
+    /// Explicit approval from `[policy]` / `allow_tools`; skips the harness's permission prompt.
     Allow,
     Deny,
     Ask,
@@ -263,6 +269,9 @@ fn gate_auto_allowed(cfg: &Config, tool: &str) -> bool {
 
 /// Evaluate an [`ActionEvent`] against shared Guard + WAL + Hook policy and log trace/WAL events.
 pub fn evaluate_hook(cfg: &Config, event: &ActionEvent) -> Result<HookDecision> {
+    // Harnesses run hooks for parallel tool calls concurrently: serialize the state file's
+    // read-modify-write across processes (the WAL has its own lock).
+    let _state_lock = FileLock::exclusive(&lock_path(&cfg.hook.state_path))?;
     let trace = Trace::open(&cfg.trace.path)?;
     let mut wal = Wal::open(&cfg.trace.wal)?;
     let session_key = if event.session_id.is_empty() { "default" } else { &event.session_id };
@@ -367,7 +376,7 @@ pub fn evaluate_hook(cfg: &Config, event: &ActionEvent) -> Result<HookDecision> 
             // 4. Replay WAL into Guard for cross-invocation duplicate-mutation blocking.
             let mut guard = Guard::new(cfg.guard.clone());
             let now = Instant::now();
-            let recs = wal::read_all(&cfg.trace.wal).unwrap_or_default();
+            let recs = wal::read_all(&cfg.trace.wal)?; // an unreadable WAL must not silently disable the guard
             for r in recs.iter().filter(|r| r.server == event.harness && r.kind == "outcome" && r.status.as_deref() == Some("success")) {
                 let age = Duration::from_millis(now_wall.saturating_sub(r.ts_ms));
                 guard.restore_done(r.key.clone(), r.result.clone().unwrap_or(Value::Null), age, now);
@@ -414,13 +423,13 @@ pub fn evaluate_hook(cfg: &Config, event: &ActionEvent) -> Result<HookDecision> 
                     Some(reason.unwrap_or_else(|| format!("`{}` allowed by [policy]", event.tool))),
                 ),
                 crate::policy::PolicyDecision::Default => {
-                    let auto_ok = gate_auto_allowed(cfg, &event.tool);
-                    if effect == SideEffect::Read {
-                        (HookDecisionKind::Allow, Some("read-only tool allowed by Soro".into()))
-                    } else if auto_ok {
+                    let is_bash = matches!(event.tool.as_str(), "Bash" | "Shell");
+                    if gate_auto_allowed(cfg, &event.tool) {
                         (HookDecisionKind::Allow, Some(format!("`{}` allowlisted in Soro config", event.tool)))
-                    } else if matches!(event.tool.as_str(), "Bash" | "Shell") && !cfg.hook.bash_default_ask {
-                        (HookDecisionKind::Allow, Some("Bash allowed by policy".into()))
+                    } else if effect == SideEffect::Read
+                        || !(cfg.hook.ask_writes || (is_bash && cfg.hook.bash_default_ask))
+                    {
+                        (HookDecisionKind::Defer, None)
                     } else {
                         (
                             HookDecisionKind::Ask,
@@ -513,7 +522,7 @@ mod tests {
             output: None,
         };
         let d1 = evaluate_hook(&cfg, &pre).unwrap();
-        assert_eq!(d1.decision, HookDecisionKind::Ask);
+        assert_eq!(d1.decision, HookDecisionKind::Defer, "no objection: harness permissions decide");
 
         let post = ActionEvent {
             stage: HookStage::PostToolUse,
@@ -557,9 +566,9 @@ mod tests {
             output: Some(json!({"stderr": "failed"})),
             ..pre.clone()
         };
-        assert_eq!(evaluate_hook(&cfg, &pre).unwrap().decision, HookDecisionKind::Ask);
+        assert_eq!(evaluate_hook(&cfg, &pre).unwrap().decision, HookDecisionKind::Defer);
         evaluate_hook(&cfg, &post_err).unwrap();
-        assert_eq!(evaluate_hook(&cfg, &pre).unwrap().decision, HookDecisionKind::Ask);
+        assert_eq!(evaluate_hook(&cfg, &pre).unwrap().decision, HookDecisionKind::Defer);
         evaluate_hook(&cfg, &post_err).unwrap();
 
         let d3 = evaluate_hook(&cfg, &pre).unwrap();
@@ -592,6 +601,34 @@ mod tests {
         };
         let dec = evaluate_hook(&cfg, &ev).unwrap();
         assert_eq!(dec.decision, HookDecisionKind::Deny);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn defaults_never_widen_harness_permissions_and_ask_writes_is_opt_in() {
+        let (dir, mut cfg) = tmp_cfg("defer");
+        let ev = |tool: &str, args: Value| ActionEvent {
+            harness: "claude-code".into(),
+            stage: HookStage::PreToolUse,
+            session_id: "s4".into(),
+            tool: tool.into(),
+            args,
+            cwd: Some(dir.to_string_lossy().into()),
+            tool_use_id: None,
+            outcome_ok: None,
+            output: None,
+        };
+        // Read-only and unknown tools: Soro defers, it never emits `allow` on its own.
+        for (t, a) in [("WebFetch", json!({"url": "https://example.com"})), ("Read", json!({"file_path": "a"})), ("mcp__x__y", json!({}))] {
+            assert_eq!(evaluate_hook(&cfg, &ev(t, a)).unwrap().decision, HookDecisionKind::Defer, "{t}");
+        }
+        // Explicit allowlist is the only way to `allow`.
+        cfg.hook.allow_tools = vec!["Read".into()];
+        assert_eq!(evaluate_hook(&cfg, &ev("Read", json!({"file_path": "b"}))).unwrap().decision, HookDecisionKind::Allow);
+        // Stricter-than-harness mode.
+        cfg.hook.ask_writes = true;
+        let p = dir.join("x.txt").to_string_lossy().into_owned();
+        assert_eq!(evaluate_hook(&cfg, &ev("Write", json!({"file_path": p}))).unwrap().decision, HookDecisionKind::Ask);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

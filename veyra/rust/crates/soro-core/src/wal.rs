@@ -6,7 +6,7 @@
 //! so a duplicate mutation is still blocked across a crash or restart.
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,8 +47,69 @@ impl WalRecord {
 pub struct Wal {
     path: PathBuf,
     file: File,
-    last_hash: String,
-    seq: u64,
+}
+
+/// Cross-process advisory lock on `<path>.lock`; released when dropped.
+///
+/// Several processes may write one WAL (the proxy, every `soro hook` invocation that a harness
+/// runs in parallel, `soro run`). A sidecar lock file is used rather than locking the WAL itself,
+/// because Windows locks are mandatory and would stop readers that use a second handle.
+pub struct FileLock(#[allow(dead_code)] File);
+
+impl FileLock {
+    pub fn exclusive(path: &Path) -> Result<Self> {
+        let f = Self::open(path)?;
+        f.lock().with_context(|| format!("locking {}", path.display()))?;
+        Ok(Self(f))
+    }
+
+    pub fn shared(path: &Path) -> Result<Self> {
+        let f = Self::open(path)?;
+        f.lock_shared().with_context(|| format!("locking {}", path.display()))?;
+        Ok(Self(f))
+    }
+
+    fn open(path: &Path) -> Result<File> {
+        if let Some(dir) = path.parent() {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir)?;
+            }
+        }
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("opening {}", path.display()))
+    }
+}
+
+pub fn lock_path(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".lock");
+    PathBuf::from(s)
+}
+
+/// Last record of the WAL, read from the end of the file (callers hold the lock).
+fn read_tail(path: &Path) -> Result<Option<WalRecord>> {
+    let Ok(mut f) = File::open(path) else { return Ok(None) };
+    let len = f.metadata()?.len();
+    const CHUNK: u64 = 64 * 1024;
+    let start = len.saturating_sub(CHUNK);
+    f.seek(SeekFrom::Start(start))?;
+    let mut buf = String::new();
+    f.read_to_string(&mut buf)?;
+    let mut lines = buf.lines().filter(|l| !l.trim().is_empty());
+    let last = lines.next_back();
+    // A chunk that starts mid-file and holds only one (possibly partial) line: fall back to a full read.
+    if start > 0 && lines.next().is_none() {
+        return Ok(read_unlocked(path)?.pop());
+    }
+    match last {
+        Some(l) => Ok(Some(serde_json::from_str(l).with_context(|| format!("{}: bad last record", path.display()))?)),
+        None => Ok(None),
+    }
 }
 
 pub fn now_ms() -> u64 {
@@ -106,21 +167,24 @@ impl Wal {
                 std::fs::create_dir_all(dir)?;
             }
         }
-        let (last_hash, seq) = match read_all(path)?.last() {
-            Some(r) => (r.hash.clone(), r.seq + 1),
-            None => (GENESIS.to_string(), 0),
-        };
         let file = OpenOptions::new().create(true).append(true).open(path).with_context(|| format!("opening {}", path.display()))?;
-        Ok(Self { path: path.to_path_buf(), file, last_hash, seq })
+        Ok(Self { path: path.to_path_buf(), file })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Append one record. The chain tail is re-read under an exclusive lock, so concurrent writers
+    /// from different processes extend one chain instead of forking it.
     pub fn append(&mut self, kind: &str, key: &str, server: &str, tool: &str, status: Option<&str>, result: Option<Value>) -> Result<WalRecord> {
+        let _lock = FileLock::exclusive(&lock_path(&self.path))?;
+        let (prev_hash, seq) = match read_tail(&self.path)? {
+            Some(r) => (r.hash, r.seq + 1),
+            None => (GENESIS.to_string(), 0),
+        };
         let mut rec = WalRecord {
-            seq: self.seq,
+            seq,
             ts_ms: now_ms(),
             kind: kind.into(),
             key: key.into(),
@@ -128,20 +192,29 @@ impl Wal {
             tool: tool.into(),
             status: status.map(Into::into),
             result,
-            prev_hash: self.last_hash.clone(),
+            prev_hash,
             hash: String::new(),
         };
         rec.hash = rec.compute_hash();
-        writeln!(self.file, "{}", serde_json::to_string(&rec)?)?;
+        let mut line = serde_json::to_string(&rec)?;
+        line.push('\n');
+        self.file.write_all(line.as_bytes())?; // one write per record: no interleaved lines
         self.file.flush()?;
         self.file.sync_data().ok();
-        self.last_hash = rec.hash.clone();
-        self.seq += 1;
         Ok(rec)
     }
 }
 
+/// All records, read under a shared lock so a concurrent append is never seen half-written.
 pub fn read_all(path: &Path) -> Result<Vec<WalRecord>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let _lock = FileLock::shared(&lock_path(path))?;
+    read_unlocked(path)
+}
+
+fn read_unlocked(path: &Path) -> Result<Vec<WalRecord>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -221,5 +294,26 @@ mod tests {
         std::fs::write(&p, text).unwrap();
         assert!(verify(&p).is_err());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn concurrent_writers_extend_one_chain() {
+        let p = tmp("concurrent");
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for i in 0..25 {
+                        // A fresh handle per append, like separate hook processes.
+                        let mut w = Wal::open(&p).unwrap();
+                        w.append("intent", &format!("k{t}-{i}"), "s", "t", None, None).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in threads {
+            h.join().unwrap();
+        }
+        assert_eq!(verify(&p).unwrap(), 200);
     }
 }

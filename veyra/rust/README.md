@@ -1,4 +1,4 @@
-# soro (Rust runtime, v0.3-dev)
+# soro (Rust runtime, v0.4-dev)
 
 A single-binary MCP proxy that sits between your coding agent and your MCP servers:
 
@@ -18,13 +18,22 @@ A single-binary MCP proxy that sits between your coding agent and your MCP serve
   - model reasoning is logged but never acted on, and never sent back;
   - JSONL run log in `.soro/runs/`.
 
-No model is needed for the proxy, guard, lock or audit; `--no-default-features` builds a 2.85 MB binary with no ML.
+- **Hooks for coding agents.** `soro hook claude-code` (PreToolUse/PostToolUse) applies the same guard and policy to Claude Code's built-in tools:
+  - It denies destructive shell patterns (`rm -rf /`, `git push --force`, …), file writes outside the workspace, duplicate writes, and repeated failing commands.
+  - Every call is recorded in the WAL.
+  - It **only adds restrictions**. When it has no objection it emits no decision, and Claude Code's own permission rules apply. It emits `allow` only for tools you allowlist.
+  - If the hook itself fails on a PreToolUse, it exits 2, so the tool call is blocked rather than run unchecked.
+  - `soro hook generic` takes a plain `ActionEvent` JSON for other harnesses.
+- **Declarative `[policy]`.** `[[policy.rule]]` entries give allow/ask/deny per tool or server, with argument and path patterns; the most restrictive matching rule wins. The rules are shared by the proxy, hooks and `soro run`. `soro policy test <trace.jsonl>` replays a recorded session against them.
+- **One-command setup for 12 clients.** `soro init <client>` migrates the client's MCP servers into `soro.toml` and points the client at soro. `soro doctor <client>` checks the setup and `soro restore <client>` puts the original files back byte-for-byte. Clients: Claude Code (adds the hooks too), Cursor, VS Code, Windsurf, Zed, Continue, Cline, opencode, Codex, Gemini CLI, Goose, Claude Desktop. A Claude Code plugin is in `integrations/claude-code-plugin/`.
+
+No model is needed for the proxy, guard, lock, audit or hooks; `--no-default-features` builds a ~5.7 MB binary with no ML.
 
 ## Build
 
 ```
 cargo build --release                         # full build, ~11.2 MB (MiniLM, HTTP engines, soro run)
-cargo build --release --no-default-features   # zero-ML build, ~2.86 MB (no routing models, no `soro run`)
+cargo build --release --no-default-features   # zero-ML build, ~5.7 MB (no routing models, no `soro run`)
 cargo test --workspace
 python tests/e2e/run_e2e.py <abs path to soro binary>
 python tests/e2e/audit_parity.py <soro> <standalone/soro-audit/src> <standalone/soro-audit>
@@ -95,7 +104,13 @@ soro proxy            # serve MCP on stdio
 soro wal verify
 ```
 
-Point the agent at the proxy, e.g. Claude Code `.mcp.json`:
+Fastest setup: `soro init claude-code --project-dir .` (or `cursor`, `vscode`, `codex`, …), then `soro doctor claude-code`; undo with `soro restore claude-code`.
+
+`soro run` R1: `--resume <run id>` continues a crashed run without repeating writes; `[run.verify]` maps a write tool to a read-back tool (e.g. `"fs__write_file" = "fs__read_text_file"`); the run log is hash-chained.
+
+Hook options (`[hook]`): `allow_tools` (the only way soro emits `allow`), `allowed_write_paths` (defaults to the project), `deny_bash_patterns`, and `ask_writes` / `bash_default_ask` to require confirmation even where Claude Code's own settings would allow the call.
+
+Or point the agent at the proxy by hand, e.g. Claude Code `.mcp.json`:
 
 ```json
 { "mcpServers": { "soro": { "command": "soro", "args": ["-c", "/abs/path/soro.toml", "proxy"] } } }
