@@ -22,11 +22,31 @@ class Model(BaseHTTPRequestHandler):
         if "RETRY_ONCE" in task and len([r for r in requests_seen if "RETRY_ONCE" in r["messages"][1]["content"]]) == 1:
             self.send_response(429); self.send_header("Retry-After", "0"); self.end_headers(); self.wfile.write(b"rate limit")
             return
+        if "BADCALL" in task and not any("rejected as invalid" in str(m.get("content")) for m in msgs):
+            data = json.dumps({"error": {"message": "tool call validation failed: parameters for tool shop__get_order did not match schema: errors: [missing properties: 'order']",
+                                         "type": "invalid_request_error", "code": "tool_use_failed"}}).encode()
+            self.send_response(400); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+            return
         if "CRASH_BEFORE_FINAL" in task and len(tools_done) == 2 and not os.environ.get("ALLOW_FINAL_AFTER_CRASH"):
             self.send_response(503); self.end_headers(); self.wfile.write(b"temporary outage")
             return
         msg = {"role": "assistant", "content": ""}
-        if "LOOPDIFF" in task:
+        if "EMPTYONCE" in task:
+            if not any("reply was empty" in str(m.get("content")) for m in msgs):
+                msg["content"] = ""          # model stops with nothing
+            else:
+                msg["content"] = "final: all good"
+        elif "FINDTOOLS" in task:
+            if not tools_done:
+                msg["tool_calls"] = [tc("soro_find_tools", {"query": "look up an order"})]
+            elif len(tools_done) == 1:
+                msg["tool_calls"] = [tc("shop__get_order", {"order": "o9"}, 1)]
+            else:
+                msg["content"] = "found: " + last[:40]
+        elif "SAMEERR" in task:
+            msg["tool_calls"] = [tc("shop__refund", {"order": f"locked{len(tools_done)}"})]
+        elif "LOOPDIFF" in task:
             msg["tool_calls"] = [tc("shop__get_order", {"order": f"o{len(tools_done)}"})]
         elif "LOOP" in task:
             msg["content"] = "Checking again."
@@ -86,7 +106,9 @@ check(any(e["event"] == "reasoning" and "look up the order" in e["text"] for e i
 check(any(e["event"] == "reasoning" and "amount 50" in e["text"] for e in log), "inline <think> logged as reasoning")
 sent_back = [m for m in requests_seen[-1]["messages"] if m["role"] == "assistant"]
 check(all("<think>" not in (m.get("content") or "") for m in sent_back), "thinking stripped from history sent to the model")
-check(all(t["function"]["name"].startswith("shop__") for t in requests_seen[-1]["tools"]), "tools offered as OpenAI function defs")
+names = [t["function"]["name"] for t in requests_seen[-1]["tools"]]
+check(all(n.startswith("shop__") or n == "soro_find_tools" for n in names) and "soro_find_tools" in names,
+      "tools offered as OpenAI function defs, plus the soro_find_tools escape hatch")
 
 # 2. Approved with --yes-for -> runs once through the gateway
 d = setup()
@@ -151,4 +173,30 @@ saved_runs = list(runs_dir.glob("*.jsonl")) if runs_dir.exists() else []
 check(r_eph["outcome"]["status"] == "done" and r_eph["log"] is None and len(saved_runs) == 0,
       f"--ephemeral omitted .soro/runs log (log={r_eph['log']}, files={len(saved_runs)})")
 
+# Provider rejects the model's malformed tool call (Groq-style 400 tool_use_failed): told, retries, finishes
+d = setup()
+r = run(d, "BADCALL Refund order o1", "--yes-for", "shop__refund")
+log = [json.loads(l) for l in open(r["log"], encoding="utf-8")]
+check(r["outcome"]["status"] == "done" and r["writes_run"] == ["shop__refund"], f"malformed tool call recovered ({r['outcome']})")
+check(sum(e["event"] == "bad_tool_call" for e in log) == 1, "bad_tool_call logged once")
+# Different arguments, same upstream error every time -> warning, then stuck (not a step-budget burn)
+d = setup()
+r = run(d, "SAMEERR refund the locked orders", "--yes-for", "shop__refund")
+log = [json.loads(l) for l in open(r["log"], encoding="utf-8")]
+check(r["outcome"]["status"] == "stuck" and "same tool error" in r["outcome"]["detail"] and r["steps"] < 6,
+      f"repeated identical tool error -> stuck early ({r['outcome']}, {r['steps']} steps)")
+check(any(e["event"] == "stuck_warning" and e.get("same_error") for e in log), "same-error warning sent first")
+# soro_find_tools: searches the catalog, never goes upstream, found tools are offered next step
+d = setup()
+n_before = len(requests_seen)
+r = run(d, "FINDTOOLS check order o9")
+log = [json.loads(l) for l in open(r["log"], encoding="utf-8")]
+fe = [e for e in log if e["event"] == "find_tools"]
+offered2 = [t["function"]["name"] for t in requests_seen[n_before + 1]["tools"]]
+check(r["outcome"]["status"] == "done" and fe and "shop__get_order" in fe[0]["found"] and "shop__get_order" in offered2,
+      f"soro_find_tools result offered next step ({r['outcome']})")
+# Empty turn is not accepted as the answer: nudged once, then the real answer
+d = setup()
+r = run(d, "EMPTYONCE say something")
+check(r["outcome"] == {"status": "done", "answer": "final: all good"}, f"empty reply nudged once ({r['outcome']})")
 print("ALL PASS" if ok else "SOME FAILED"); sys.exit(0 if ok else 1)

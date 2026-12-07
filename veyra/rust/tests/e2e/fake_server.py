@@ -19,5 +19,8 @@ for line in sys.stdin:
         r = {"tools": TOOLS}
     elif meth == "tools/call":
         calls += 1
-        r = {"content": [{"type": "text", "text": f"{m['params']['name']} ok #{calls}"}]}
+        if str(m["params"].get("arguments", {}).get("order", "")).startswith("locked"):
+            r = {"content": [{"type": "text", "text": "Refusing to write: the order is locked"}], "isError": True}
+        else:
+            r = {"content": [{"type": "text", "text": f"{m['params']['name']} ok #{calls}"}]}
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\n"); sys.stdout.flush()

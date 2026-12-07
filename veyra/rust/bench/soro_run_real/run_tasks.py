@@ -54,6 +54,7 @@ args = ["--offline", "-y", "@modelcontextprotocol/server-everything"]
 max_steps = 15
 max_wall_s = 300
 tools_per_step = 12
+max_retries = 6          # free tiers throttle per minute; Retry-After waits are honoured (<= 60 s)
 
 [run.model]
 base_url = "{args.base_url}"
@@ -112,11 +113,21 @@ for tid, task, approved, flags, check in TASKS:
     for t in approved:
         cmd += ["--yes-for", t]
     t0 = time.time()
-    p = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
-    wall = time.time() - t0
     try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           stdin=subprocess.DEVNULL, timeout=600)
+        wall = time.time() - t0
         r = json.loads(p.stdout)
+    except subprocess.TimeoutExpired as exc:
+        wall = time.time() - t0
+        err_out = (exc.stderr or exc.stdout or b"")
+        if isinstance(err_out, bytes):
+            err_out = err_out.decode("utf-8", errors="replace")
+        rows.append({"id": tid, "ok": False, "error": f"timeout after {wall:.1f}s: {err_out[-400:]}", "wall_s": round(wall, 1)})
+        print(f"{tid}: TIMEOUT after {wall:.1f}s", flush=True)
+        continue
     except Exception:
+        wall = time.time() - t0
         rows.append({"id": tid, "ok": False, "error": (p.stderr or p.stdout)[-600:], "wall_s": round(wall, 1)})
         print(f"{tid}: CRASH rc={p.returncode} {(p.stderr or '')[-300:]}", flush=True)
         continue

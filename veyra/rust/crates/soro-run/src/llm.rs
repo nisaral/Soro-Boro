@@ -24,6 +24,41 @@ pub struct Reply {
     pub tool_calls: Vec<ToolCall>,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    /// HTTP retries (429 / 5xx / transport) before this reply; rate limiting shows up here.
+    pub retries: u32,
+}
+
+/// The server rejected the model's own tool call (malformed or schema-invalid arguments), e.g.
+/// Groq `tool_use_failed`, vLLM/Ollama "failed to parse tool call". Not fatal for an agent loop:
+/// the model can be told what was wrong and try again.
+#[derive(Debug, Clone)]
+pub struct BadToolCall {
+    pub message: String,
+}
+
+impl std::fmt::Display for BadToolCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "model produced an invalid tool call: {}", self.message)
+    }
+}
+
+impl std::error::Error for BadToolCall {}
+
+/// Recognise a provider's "your model's tool call was invalid" 400 response.
+pub fn bad_tool_call(code: u16, body: &str) -> Option<BadToolCall> {
+    if code != 400 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let err = v.get("error").unwrap_or(&v);
+    let msg = err.get("message").and_then(Value::as_str).unwrap_or(body);
+    let code_s = err.get("code").and_then(Value::as_str).unwrap_or_default();
+    let lower = msg.to_ascii_lowercase();
+    let hit = code_s == "tool_use_failed"
+        || lower.contains("tool call validation failed")
+        || lower.contains("failed to parse tool call")
+        || lower.contains("invalid tool call");
+    hit.then(|| BadToolCall { message: msg.chars().take(500).collect() })
 }
 
 pub fn chat(cfg: &LlmConfig, messages: &[Value], tools: &[Value]) -> Result<Reply> {
@@ -57,15 +92,23 @@ pub fn chat_with_retry(
         match req.send_json(body.clone()) {
             Ok(ok_resp) => {
                 let resp: Value = ok_resp.into_json()?;
-                return parse_reply(&resp);
+                let mut reply = parse_reply(&resp)?;
+                reply.retries = attempt;
+                return Ok(reply);
             }
             Err(ureq::Error::Status(code, resp)) => {
                 let retryable = code == 429 || (500..=599).contains(&code);
+                // Providers send whole or fractional seconds ("7", "7.5"). Per-minute token limits
+                // (e.g. Groq free tier) need waits of up to a minute, so honour up to 60 s.
                 let retry_after_ms = resp
                     .header("Retry-After")
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .map(|s| s.saturating_mul(1000).min(10_000));
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                    .filter(|s| s.is_finite() && *s >= 0.0)
+                    .map(|s| ((s * 1000.0) as u64).min(60_000));
                 let detail = resp.into_string().unwrap_or_default();
+                if let Some(bad) = bad_tool_call(code, &detail) {
+                    return Err(anyhow::Error::new(bad));
+                }
                 let err = anyhow!("LLM request to {url} returned HTTP {code}: {detail}");
                 if !retryable || attempt >= max_retries {
                     return Err(err);
@@ -130,5 +173,20 @@ fn parse_reply(resp: &Value) -> Result<Reply> {
         tool_calls,
         prompt_tokens: resp.pointer("/usage/prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
         completion_tokens: resp.pointer("/usage/completion_tokens").and_then(Value::as_u64).unwrap_or(0),
+        retries: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognises_provider_bad_tool_call_errors() {
+        let groq = r#"{"error":{"message":"tool call validation failed: parameters for tool x did not match schema: errors: [missing properties: 'a']","type":"invalid_request_error","code":"tool_use_failed","failed_generation":"<tool_call>"}}"#;
+        assert!(bad_tool_call(400, groq).unwrap().message.contains("missing properties"));
+        assert!(bad_tool_call(400, r#"{"error":{"message":"Failed to parse tool call arguments"}}"#).is_some());
+        assert!(bad_tool_call(400, r#"{"error":{"message":"model not found"}}"#).is_none());
+        assert!(bad_tool_call(500, groq).is_none());
+    }
 }

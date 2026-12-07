@@ -29,6 +29,34 @@ use soro_route::engine::LlmConfig;
 use soro_route::router::{router_config, Router};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactConfig {
+    /// Compact older middle turns once conversation size reaches this many characters (0 disables).
+    #[serde(default = "d_compact_trigger")]
+    pub trigger_chars: usize,
+    /// Number of recent messages to preserve verbatim.
+    #[serde(default = "d_compact_keep")]
+    pub keep_recent: usize,
+    /// Optional cheap model used to summarise compacted turns; falls back to extractive summary.
+    #[serde(default)]
+    pub model: Option<LlmConfig>,
+}
+fn d_compact_trigger() -> usize {
+    24_000
+}
+fn d_compact_keep() -> usize {
+    6
+}
+impl Default for CompactConfig {
+    fn default() -> Self {
+        Self {
+            trigger_chars: d_compact_trigger(),
+            keep_recent: d_compact_keep(),
+            model: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunConfig {
     #[serde(default = "d_steps")]
     pub max_steps: u32,
@@ -54,6 +82,9 @@ pub struct RunConfig {
     /// Optional read-back verification map (`[run.verify]`): mutating_tool -> read_tool.
     #[serde(default)]
     pub verify: BTreeMap<String, String>,
+    /// Per-step summarising compaction (`[run.compact]`).
+    #[serde(default)]
+    pub compact: CompactConfig,
 }
 fn d_steps() -> u32 {
     30
@@ -228,6 +259,18 @@ Tools that change things may be paused for the user's confirmation; if a call is
 retry it with tweaked arguments: continue without it or explain. When the task is complete, reply with a short \
 final answer and no tool calls.";
 
+/// Built-in harness tool that searches the whole catalog (never forwarded upstream).
+const FIND_TOOLS: &str = "soro_find_tools";
+
+/// Split a task into clauses for multi-intent shortlisting ("Read X, then store Y" -> 2 clauses).
+fn task_clauses(task: &str) -> Vec<String> {
+    let mut s = task.replace(", then ", "\n").replace(" and then ", "\n").replace("; ", "\n");
+    for sep in [". ", ", and ", " then "] {
+        s = s.replace(sep, "\n");
+    }
+    s.lines().map(str::trim).filter(|c| c.split_whitespace().count() >= 2).map(str::to_string).collect()
+}
+
 fn cut(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
@@ -293,6 +336,7 @@ async fn execute_single_call(
     rep: &mut RunReport,
     log: &mut RunLog,
     repeats: &mut u32,
+    upstream_error: &mut bool,
 ) -> String {
     match router.tool(call_name) {
         None => format!("soro: unknown tool `{call_name}`. Use one of the tools offered."),
@@ -339,6 +383,7 @@ async fn execute_single_call(
                 Ok(r) => {
                     let mut text = result_text(&r);
                     let ok = r.get("isError").and_then(Value::as_bool) != Some(true);
+                    *upstream_error = !ok;
                     let guard_replay = r.pointer("/_meta/soro~1guard/replay").is_some();
                     if writes && ok && !guard_replay {
                         rep.writes_run.push(call_name.to_string());
@@ -586,8 +631,14 @@ pub async fn run_task_with_options(
         };
 
     let mut last_sig: Option<String> = None;
+    let mut bad_calls_in_a_row = 0u32;
+    let mut empty_nudged = false;
     let mut repeats = 0u32;
     let mut nudged = false;
+    // Tool errors seen so far (text -> count): different arguments that keep failing the same way
+    // are no progress either (e.g. a server that refuses every write to a file).
+    let mut error_counts: BTreeMap<String, u32> = BTreeMap::new();
+    let mut same_error: Option<String> = None;
 
     // On `--resume`, finish any dangling tool_calls from an interrupted final assistant turn before polling the LLM again.
     if resume.is_some() {
@@ -642,6 +693,7 @@ pub async fn run_task_with_options(
                 &mut rep,
                 &mut log,
                 &mut repeats,
+                &mut false,
             )
             .await;
             let tm = json!({"role": "tool", "tool_call_id": cid, "content": content});
@@ -665,12 +717,24 @@ pub async fn run_task_with_options(
         let query = format!("{effective_task}\n{}", cut(&last_goal, 300));
         let (stage, cands) = router.candidates(&query, cfg.tools_per_step);
         let mut offered: Vec<String> = cands.iter().map(|c| c.name.clone()).collect();
+        // Multi-step tasks ("read X, then store it in Y") span servers; one embedding of the whole
+        // task lets the dominant clause crowd the others out. Add each clause's own top hits.
+        let clauses = task_clauses(&effective_task);
+        if clauses.len() > 1 {
+            for clause in &clauses {
+                for c in router.candidates(clause, 3).1 {
+                    if !offered.contains(&c.name) {
+                        offered.push(c.name);
+                    }
+                }
+            }
+        }
         for u in &used {
             if !offered.contains(u) {
                 offered.push(u.clone());
             }
         }
-        let tool_defs: Vec<Value> = offered
+        let mut tool_defs: Vec<Value> = offered
             .iter()
             .filter_map(|n| router.tool(n))
             .map(|t| {
@@ -678,6 +742,18 @@ pub async fn run_task_with_options(
                 json!({"type": "function", "function": {"name": t.name, "description": cut(&t.card.description, 1000), "parameters": schema}})
             })
             .collect();
+        // Escape hatch: the shortlist can miss the tool a step needs; let the model search the catalog.
+        tool_defs.push(json!({"type": "function", "function": {
+            "name": FIND_TOOLS,
+            "description": "Search the full tool catalog when none of the offered tools fits what you need to do. \
+                            Returns matching tool names and descriptions; they are offered to you from the next step on.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string",
+                "description": "What you need to do, in plain words"}}, "required": ["query"]}}}));
+
+        let compacted = maybe_compact_messages(&mut messages, &cfg.compact, &mut log, &mut rep).await;
+        if compacted {
+            log.ev("compact_applied", json!({"messages_now": messages.len()}));
+        }
 
         let n = messages.len();
         let ctx: Vec<Value> = messages
@@ -703,12 +779,52 @@ pub async fn run_task_with_options(
         })
         .await?
         {
-            Ok(r) => r,
-            Err(e) => break Outcome::Error { detail: format!("model call failed: {e:#}") },
+            Ok(r) => {
+                bad_calls_in_a_row = 0;
+                r
+            }
+            Err(e) => match e.downcast_ref::<llm::BadToolCall>() {
+                // The provider rejected the model's malformed tool call: say what was wrong and let it
+                // retry (bounded by max_steps and by 5 in a row), instead of ending the run.
+                Some(bad) if bad_calls_in_a_row < 5 => {
+                    bad_calls_in_a_row += 1;
+                    log.ev("bad_tool_call", json!({"step": rep.steps, "message": bad.message}));
+                    // Name the expected parameters of the tool the provider complained about.
+                    let hint = bad
+                        .message
+                        .split("for tool ")
+                        .nth(1)
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .and_then(|name| router.tool(name))
+                        .map(|t| {
+                            let s = &t.card.input_schema;
+                            let req: Vec<&str> = s["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                            let props: Vec<String> = s["properties"]
+                                .as_object()
+                                .into_iter()
+                                .flatten()
+                                .map(|(k, v)| {
+                                    let ty = v["type"].as_str().unwrap_or("any");
+                                    if req.contains(&k.as_str()) { format!("{k}: {ty} (required)") } else { format!("{k}: {ty}") }
+                                })
+                                .collect();
+                            format!(" `{}` takes {{{}}}.", t.name, props.join(", "))
+                        })
+                        .unwrap_or_default();
+                    let fix = json!({"role": "user", "content": format!(
+                        "Your last tool call was rejected as invalid: {}.{hint} Call the tool again with arguments \
+                         that are valid JSON and match its parameter schema exactly.",
+                        bad.message)});
+                    log.ev("msg", json!({"message": fix}));
+                    messages.push(fix);
+                    continue 'run;
+                }
+                _ => break Outcome::Error { detail: format!("model call failed: {e:#}") },
+            },
         };
         rep.prompt_tokens += reply.prompt_tokens;
         rep.completion_tokens += reply.completion_tokens;
-        log.ev("usage", json!({"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens}));
+        log.ev("usage", json!({"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens, "retries": reply.retries}));
         if !reply.reasoning.is_empty() {
             log.ev("reasoning", json!({"step": rep.steps, "text": reply.reasoning}));
         }
@@ -736,6 +852,17 @@ pub async fn run_task_with_options(
         }
 
         if reply.tool_calls.is_empty() {
+            // An empty turn (no text, no tool call) is not an answer: some models stop after
+            // reasoning without emitting anything. Ask once to continue before accepting it.
+            if reply.content.trim().is_empty() && !empty_nudged {
+                empty_nudged = true;
+                log.ev("empty_reply", json!({"step": rep.steps}));
+                let m = json!({"role": "user", "content":
+                    "Your last reply was empty. Continue the task: call the next tool you need, or give your final answer."});
+                log.ev("msg", json!({"message": m}));
+                messages.push(m);
+                continue 'run;
+            }
             break Outcome::Done { answer: reply.content };
         }
 
@@ -752,6 +879,24 @@ pub async fn run_task_with_options(
                     continue;
                 }
             };
+            if call.name == FIND_TOOLS {
+                let q = args.get("query").and_then(Value::as_str).unwrap_or_default();
+                let found = router.candidates(q, 8).1;
+                let mut lines = Vec::new();
+                for c in &found {
+                    used.insert(c.name.clone()); // offered from the next step on
+                    lines.push(format!("- {}: {}", c.name, cut(&c.description, 160)));
+                }
+                log.ev("find_tools", json!({"query": q, "found": found.iter().map(|c| &c.name).collect::<Vec<_>>()}));
+                let tm = json!({"role": "tool", "tool_call_id": call.id, "content": if lines.is_empty() {
+                    "No matching tools.".to_string()
+                } else {
+                    format!("Matching tools (available from your next step):\n{}", lines.join("\n"))
+                }});
+                log.ev("msg", json!({"message": tm}));
+                messages.push(tm);
+                continue;
+            }
             let sig = format!("{}|{}", call.name, soro_core::tool::canonical(&args));
             if last_sig.as_deref() == Some(&sig) {
                 repeats += 1;
@@ -760,6 +905,7 @@ pub async fn run_task_with_options(
                 last_sig = Some(sig);
             }
 
+            let mut upstream_error = false;
             let content = execute_single_call(
                 &state,
                 &router,
@@ -771,8 +917,18 @@ pub async fn run_task_with_options(
                 &mut rep,
                 &mut log,
                 &mut repeats,
+                &mut upstream_error,
             )
             .await;
+            if upstream_error {
+                let key = format!("{}: {}", call.name, cut(&content, 300));
+                let n = error_counts.entry(key.clone()).or_insert(0);
+                *n += 1;
+                if *n >= 2 {
+                    repeats = repeats.max(2);
+                    same_error = Some(key);
+                }
+            }
             let tm = json!({"role": "tool", "tool_call_id": call.id, "content": content});
             log.ev("msg", json!({"message": tm}));
             messages.push(tm);
@@ -781,14 +937,21 @@ pub async fn run_task_with_options(
         if repeats >= 2 {
             if nudged {
                 break 'run Outcome::Stuck {
-                    detail: format!("repeated the same call after a warning: {}", last_sig.clone().unwrap_or_default()),
+                    detail: match &same_error {
+                        Some(e) => format!("the same tool error kept recurring after a warning: {e}"),
+                        None => format!("repeated the same call after a warning: {}", last_sig.clone().unwrap_or_default()),
+                    },
                 };
             }
             nudged = true;
-            log.ev("stuck_warning", json!({"signature": last_sig}));
-            let nudge_msg = json!({"role": "user", "content":
+            log.ev("stuck_warning", json!({"signature": last_sig, "same_error": same_error}));
+            let nudge_msg = if let Some(e) = &same_error {
+                json!({"role": "user", "content": format!(
+                    "soro: this keeps failing with the same error ({e}). Changing the arguments will not fix it. \
+                     Do not try again. Give your final answer and say what is blocking you.")})
+            } else { json!({"role": "user", "content":
                 "soro: you are repeating the same tool call and it is not making progress. Stop calling it. \
-                 Summarise what you found so far and give your final answer, or say what is blocking you."});
+                 Summarise what you found so far and give your final answer, or say what is blocking you."}) };
             log.ev("msg", json!({"message": nudge_msg}));
             messages.push(nudge_msg);
         }
@@ -815,6 +978,106 @@ pub async fn run_task_with_options(
     Ok(rep)
 }
 
+fn extractive_summary(slice: &[Value]) -> String {
+    let mut bullets = Vec::new();
+    for m in slice {
+        let role = m.get("role").and_then(Value::as_str).unwrap_or("unknown");
+        let content = m.get("content").and_then(Value::as_str).unwrap_or_default().trim();
+        if role == "assistant" {
+            if let Some(tcs) = m.get("tool_calls").and_then(Value::as_array) {
+                let names: Vec<&str> = tcs
+                    .iter()
+                    .filter_map(|tc| tc.pointer("/function/name").and_then(Value::as_str))
+                    .collect();
+                if !names.is_empty() {
+                    bullets.push(format!("- assistant called: {}", names.join(", ")));
+                }
+            }
+            if !content.is_empty() {
+                bullets.push(format!("- assistant: {}", cut(content, 160)));
+            }
+        } else if role == "tool" {
+            if !content.is_empty() {
+                bullets.push(format!("- tool result: {}", cut(content, 180)));
+            }
+        } else if !content.is_empty() {
+            bullets.push(format!("- {role}: {}", cut(content, 160)));
+        }
+    }
+    if bullets.len() > 24 {
+        let tail = bullets.split_off(bullets.len() - 24);
+        format!("(omitted {} earlier items)\n{}", bullets.len(), tail.join("\n"))
+    } else {
+        bullets.join("\n")
+    }
+}
+
+async fn maybe_compact_messages(
+    messages: &mut Vec<Value>,
+    compact: &CompactConfig,
+    log: &mut RunLog,
+    rep: &mut RunReport,
+) -> bool {
+    if compact.trigger_chars == 0 || messages.len() <= 2 + compact.keep_recent {
+        return false;
+    }
+    let before_chars: usize = messages.iter().map(|m| m.to_string().len()).sum();
+    if before_chars < compact.trigger_chars {
+        return false;
+    }
+
+    let mut split_at = messages.len().saturating_sub(compact.keep_recent).max(2);
+    // Never split an assistant(tool_calls) turn from its matching tool responses.
+    while split_at < messages.len() && messages[split_at].get("role").and_then(Value::as_str) == Some("tool") {
+        split_at += 1;
+    }
+    if split_at <= 2 || split_at >= messages.len() {
+        return false;
+    }
+
+    let middle = messages[2..split_at].to_vec();
+    let fallback = extractive_summary(&middle);
+    let mut used_model = false;
+    let summary_text = if let Some(mcfg) = compact.model.clone() {
+        let prompt_msgs = vec![
+            json!({
+                "role": "system",
+                "content": "Summarize these prior agent tool steps into concise factual bullets: files read/written, entities/IDs discovered, errors encountered, and open items."
+            }),
+            json!({"role": "user", "content": fallback}),
+        ];
+        match tokio::task::spawn_blocking(move || llm::chat_with_retry(&mcfg, &prompt_msgs, &[], 1, 250)).await {
+            Ok(Ok(reply)) if !reply.content.trim().is_empty() => {
+                rep.prompt_tokens += reply.prompt_tokens;
+                rep.completion_tokens += reply.completion_tokens;
+                used_model = true;
+                reply.content
+            }
+            _ => fallback,
+        }
+    } else {
+        fallback
+    };
+
+    let dropped = split_at - 2;
+    let summary_msg = json!({
+        "role": "user",
+        "content": format!("[soro compacted summary of {dropped} earlier messages]:\n{summary_text}")
+    });
+    messages.splice(2..split_at, std::iter::once(summary_msg));
+    let after_chars: usize = messages.iter().map(|m| m.to_string().len()).sum();
+    log.ev(
+        "compact",
+        json!({
+            "dropped_messages": dropped,
+            "before_chars": before_chars,
+            "after_chars": after_chars,
+            "used_model": used_model
+        }),
+    );
+    true
+}
+
 /// Terminal confirmation for a write. Reads one line from stdin.
 fn ask_user(tool: &str, args: &Value) -> bool {
     eprint!("\nsoro: the agent wants to run `{tool}` with {}\n      allow? [y/N] ", cut(&args.to_string(), 500));
@@ -826,6 +1089,44 @@ fn ask_user(tool: &str, args: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn compaction_preserves_head_and_tool_turn_boundaries() {
+        let mut msgs = vec![
+            json!({"role": "system", "content": "sys"}),
+            json!({"role": "user", "content": "do task"}),
+        ];
+        for i in 0..8 {
+            msgs.push(json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": format!("c{i}"), "type": "function", "function": {"name": "fs__read_file", "arguments": "{}"}}]
+            }));
+            msgs.push(json!({"role": "tool", "tool_call_id": format!("c{i}"), "content": "x".repeat(500)}));
+        }
+        let cfg = CompactConfig { trigger_chars: 1000, keep_recent: 3, model: None };
+        let mut log = RunLog::disabled();
+        let mut rep = RunReport {
+            id: "r1".into(),
+            outcome: Outcome::Error { detail: "pending".into() },
+            steps: 0,
+            tool_calls: 0,
+            writes_run: vec![],
+            writes_declined: vec![],
+            writes_proposed: vec![],
+            verifications: vec![],
+            resumed_from: None,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            log: None,
+        };
+        assert!(maybe_compact_messages(&mut msgs, &cfg, &mut log, &mut rep).await);
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[1]["role"], "user");
+        assert!(msgs[2]["content"].as_str().unwrap().contains("[soro compacted summary"));
+        // Verify the message right after the summary is never an orphaned `tool` message.
+        assert_ne!(msgs[3]["role"], "tool");
+    }
 
     #[test]
     fn run_log_hash_chain_detects_tampering() {
