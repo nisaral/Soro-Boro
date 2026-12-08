@@ -29,6 +29,30 @@ A single-binary MCP proxy that sits between your coding agent and your MCP serve
 
 No model is needed for the proxy, guard, lock, audit or hooks; `--no-default-features` builds a ~5.7 MB binary with no ML.
 
+## Interfaces beyond MCP
+
+- **`soro serve --http 127.0.0.1:8787`**: a local HTTP API for frameworks and chat UIs.
+  - `GET /health`.
+  - `POST /route {"request": ...}` returns the tool shortlist, the pick and the execute/ask/abstain decision.
+  - `POST /gate {"tool", "args"}` returns allow/ask/deny with a reason, applying `[policy]`, the lock and side-effect classes.
+  - `POST /v1/chat/completions` is OpenAI-compatible: the last user message runs as a `soro run` task.
+  - Writes run only for tools you pass with `--yes-for`; others come back as proposals.
+  - Set `SORO_HTTP_TOKEN` to require a bearer token.
+- **`soro delegate --mcp`**: an MCP server with one tool, `soro_delegate(task)`.
+  - Add it to Claude Code or Cursor, and the host agent can hand sub-tasks to a cheap local or hosted model (`[run.model]`) that works through Soro's guarded tools.
+  - The caller can narrow write permission (`allow_writes`) but never widen it beyond the server's `--yes-for`.
+
+```json
+{ "mcpServers": { "soro-delegate": { "command": "soro", "args": ["-c", "/abs/soro.toml", "delegate", "--mcp"] } } }
+```
+
+## Harness evolution
+
+The model stays frozen while the harness improves one mechanism at a time:
+- `[run.mechanisms]` turns individual harness behaviours on or off. The safety layer is not a mechanism and can't be switched.
+- `bench/evolve/meta_harness.py` evaluates each candidate on 16 dev tasks over N trials, promotes it only for at least one task gained, and vetoes any unconfirmed write. The 6 held-out tasks are never used for decisions.
+- `bench/evolve/SKILL.md` holds the instructions for a Claude Code session acting as the proposer. Results are in `bench/evolve/LOG.md`.
+
 ## Status (2026-12-08)
 
 **Real-model results.** `soro run` on 10 multi-step tasks over 3 real MCP servers (filesystem, memory, everything). Each task is checked against files on disk and the memory graph, not the model's words. Script: `bench/soro_run_real/run_tasks.py`.

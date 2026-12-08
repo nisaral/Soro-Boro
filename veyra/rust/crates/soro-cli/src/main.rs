@@ -19,6 +19,9 @@ use soro_mcp::upstream::Upstream;
 
 mod client_cmd;
 mod hook_cmd;
+mod report_cmd;
+#[cfg(feature = "agent")]
+mod serve_cmd;
 
 #[derive(Parser)]
 #[command(name = "soro", version, about = "Guarded, pinned MCP proxy for coding agents")]
@@ -153,6 +156,33 @@ enum Cmd {
         #[arg(long)]
         strict: bool,
     },
+    /// Summarize calls, blocks, WAL status, and token savings across trace/WAL/runs.
+    Report {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Local HTTP API: /health, /route, /gate, and an OpenAI-compatible /v1/chat/completions that runs
+    /// `soro run`. Set SORO_HTTP_TOKEN to require a bearer token.
+    #[cfg(feature = "agent")]
+    Serve {
+        /// Address to bind (keep it on localhost unless you set SORO_HTTP_TOKEN).
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        http: String,
+        /// Write tools that may run without asking (repeatable); all other writes are proposed only.
+        #[arg(long, value_name = "TOOL")]
+        yes_for: Vec<String>,
+    },
+    /// MCP stdio server with one tool, `soro_delegate(task)`, that hands a sub-task to `[run.model]`
+    /// under soro's gate (for Claude Code, Cursor and other MCP hosts).
+    #[cfg(feature = "agent")]
+    Delegate {
+        /// Serve MCP on stdio (the only mode for now).
+        #[arg(long)]
+        mcp: bool,
+        /// Write tools the delegate may run (repeatable); callers can only narrow this list.
+        #[arg(long, value_name = "TOOL")]
+        yes_for: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -199,8 +229,8 @@ fn print_audit(reports: &[(String, soro_core::audit::AuditReport)], json: bool, 
     } else {
         for (server, r) in reports {
             println!(
-                "{server}: {} tools, {} missing hints, {} hint conflicts, {} destructive but unflagged",
-                r.total_tools, r.missing_hint_count, r.hint_conflict_count, r.destructive_unflagged_count
+                "{server}: {} tools, {} missing hints, {} hint conflicts, {} destructive but unflagged, {} injection warning(s)",
+                r.total_tools, r.missing_hint_count, r.hint_conflict_count, r.destructive_unflagged_count, r.injection_count
             );
             for t in r.tool_audits.iter().filter(|t| !t.findings.is_empty()) {
                 for f in &t.findings {
@@ -239,12 +269,29 @@ async fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Audit { json, strict, .. } => {
             let mut reports = Vec::new();
+            let mut all_cards = Vec::new();
             for s in &cfg.servers {
                 let up = Upstream::spawn(s, Duration::from_secs(30)).await?;
                 let raw = up.list_tools_raw(Duration::from_secs(30)).await?;
+                for r in &raw {
+                    if let Some(c) = ToolCard::from_mcp(&s.name, r) {
+                        all_cards.push(c);
+                    }
+                }
                 reports.push((s.name.clone(), soro_core::audit::audit_tools(&s.name, &raw)));
             }
-            print_audit(&reports, json, strict)
+            let shadows = soro_core::audit::detect_cross_server_shadowing(&all_cards);
+            if !json && !shadows.is_empty() {
+                println!("cross-server shadowing ({} finding(s)):", shadows.len());
+                for sh in &shadows {
+                    println!("  [{}] {} <-> {}: {}", sh.kind, sh.tool_a, sh.tool_b, sh.detail);
+                }
+            }
+            print_audit(&reports, json, strict)?;
+            if strict && !shadows.is_empty() {
+                std::process::exit(1);
+            }
+            Ok(())
         }
         Cmd::Proxy { startup_timeout, call_timeout } => {
             if cfg.servers.is_empty() {
@@ -281,6 +328,14 @@ async fn main() -> Result<()> {
         }
         Cmd::Lock { diff, accept, accept_all } => {
             let tools = collect_tools(&cfg).await?;
+            for t in &tools {
+                for f in soro_core::audit::scan_tool_injection(t) {
+                    eprintln!("soro lock WARNING [{}]: {f}", namespaced(&t.server, &t.name));
+                }
+            }
+            for sh in soro_core::audit::detect_cross_server_shadowing(&tools) {
+                eprintln!("soro lock WARNING [{}]: {} <-> {}: {}", sh.kind, sh.tool_a, sh.tool_b, sh.detail);
+            }
             let Some(mut lock) = LockFile::load(&cfg.lock.path)? else {
                 println!("no lock file yet; {} tools would be pinned", tools.len());
                 if !diff {
@@ -383,6 +438,9 @@ async fn main() -> Result<()> {
             }
             let rcfg = soro_run::run_config(cfg.run.as_ref())?;
             let state = build_state(&cfg, Duration::from_secs(30), Duration::from_secs(300)).await?;
+            if !cfg.servers.is_empty() && state.tools.is_empty() {
+                bail!("all configured MCP servers failed to start or returned 0 tools");
+            }
             let approval = soro_run::Approval { yes_all: yes, yes_for, plan_only, interactive: std::io::stdin().is_terminal() };
             let runs_dir = cfg.trace.wal.parent().map(|p| p.join("runs")).unwrap_or_else(|| PathBuf::from(".soro/runs"));
             let rep = soro_run::run_task_with_options(
@@ -420,6 +478,16 @@ async fn main() -> Result<()> {
             let n = soro_core::wal::verify(&cfg.trace.wal)?;
             println!("{}: {n} records, hash chain intact", cfg.trace.wal.display());
             Ok(())
+        }
+        Cmd::Report { json } => report_cmd::run(&cfg, json),
+        #[cfg(feature = "agent")]
+        Cmd::Serve { http, yes_for } => serve_cmd::serve_http(cfg, &http, yes_for).await,
+        #[cfg(feature = "agent")]
+        Cmd::Delegate { mcp, yes_for } => {
+            if !mcp {
+                bail!("use `soro delegate --mcp` (MCP over stdio)");
+            }
+            serve_cmd::serve_delegate_mcp(cfg, yes_for).await
         }
         Cmd::Policy { cmd: PolicyCmd::Test { trace, json } } => {
             let trace_path = trace.unwrap_or_else(|| cfg.trace.path.clone());
