@@ -75,7 +75,7 @@ The model stays frozen while the harness improves one mechanism at a time:
   - `Retry-After` handling up to 60 s.
 - **Next:** evolving the harness automatically with a frozen dev/held-out split, see `veyra/docs/HARNESS_EVOLUTION.md`.
 
-**Tests:** 39 unit tests; e2e suites for the proxy, routing engines, agent loop, Claude Code hooks (including a 60-parallel race and fail-closed checks), the 12-client config matrix, audit parity and real servers. All pass on the full and zero-ML builds.
+**Tests:** 39 unit tests; e2e suites for the proxy (including resources/prompts and upstream restarts), routing engines, agent loop, Claude Code hooks (including a 60-parallel race and fail-closed checks), the 12-client config matrix, audit parity and real servers. All pass on the full and zero-ML builds.
 
 ## Build
 
@@ -188,9 +188,20 @@ python tests/e2e/run_agent.py <abs path to soro binary>
 python bench/sorobench_tools/policy_sim.py
 ```
 
+## Upstream resources, prompts and restarts
+
+- **Resources and prompts** from upstream servers are proxied:
+  - `resources/list`, `resources/templates/list`, `resources/read` (routed by exact uri, then by template prefix);
+  - `prompts/list` and `prompts/get`, with prompts named `<server>__<prompt>`.
+  - Like tools, the lists are fixed for the session (`listChanged: false`).
+- **Crashed upstreams are restarted** before the next call, with backoff, at most 3 times in 5 minutes per server.
+  - The call that was in flight when the server died is never retried automatically, because it may have run.
+  - If the restarted server's tools differ from the ones it offered at startup, soro refuses to use it, the same as a rug-pull.
+  - Restarts and refusals go to the trace.
+
 ## Known limits (v0.3)
 
-- stdio only (no Streamable HTTP yet). Upstream resources/prompts are not proxied.
+- stdio only (no Streamable HTTP yet).
 - Upstream `notifications/tools/list_changed` is ignored by design (static session profile); restart to pick up changes.
 - Guard state is per proxy process; WAL replay covers restarts within `window_sec`.
 - Audit is static only; the sandboxed two-call behavioural check is still in the Python `soro-audit`.

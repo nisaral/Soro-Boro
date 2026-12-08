@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ pub struct Upstream {
     next_id: AtomicU64,
     _child: Child,
     pub server_info: Value,
+    alive: Arc<AtomicBool>,
 }
 
 impl Upstream {
@@ -48,6 +49,8 @@ impl Upstream {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let p = pending.clone();
         let name = cfg.name.clone();
+        let alive = Arc::new(AtomicBool::new(true));
+        let alive_r = alive.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -66,6 +69,7 @@ impl Upstream {
                 }
             }
             // Upstream exited: fail everything still waiting.
+            alive_r.store(false, Ordering::SeqCst);
             p.lock().await.clear();
         });
 
@@ -76,6 +80,7 @@ impl Upstream {
             next_id: AtomicU64::new(1),
             _child: child,
             server_info: Value::Null,
+            alive,
         };
         let init = up
             .request(
@@ -125,13 +130,18 @@ impl Upstream {
         Ok(resp.get("result").cloned().unwrap_or(Value::Null))
     }
 
-    /// All tools, following `nextCursor` pagination.
-    pub async fn list_tools(&self, timeout: Duration) -> Result<Vec<ToolCard>> {
-        Ok(self.list_tools_raw(timeout).await?.iter().filter_map(|t| ToolCard::from_mcp(&self.name, t)).collect())
+    /// False once the server's stdout closed (process exited or crashed).
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
     }
 
-    /// Raw `tools/list` entries, unmodified, following pagination.
-    pub async fn list_tools_raw(&self, timeout: Duration) -> Result<Vec<Value>> {
+    /// Capabilities the server declared in `initialize`.
+    pub fn has_capability(&self, cap: &str) -> bool {
+        self.server_info.pointer(&format!("/capabilities/{cap}")).is_some_and(|v| !v.is_null())
+    }
+
+    /// Any paginated list method (`resources/list`, `prompts/list`, ...): concatenates `key` arrays.
+    pub async fn list_paged(&self, method: &str, key: &str, timeout: Duration) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..100 {
@@ -139,14 +149,24 @@ impl Upstream {
                 Some(c) => json!({"cursor": c}),
                 None => json!({}),
             };
-            let res = self.request("tools/list", params, timeout).await?;
-            out.extend(res.get("tools").and_then(Value::as_array).into_iter().flatten().cloned());
+            let res = self.request(method, params, timeout).await?;
+            out.extend(res.get(key).and_then(Value::as_array).into_iter().flatten().cloned());
             cursor = res.get("nextCursor").and_then(Value::as_str).map(str::to_string);
             if cursor.is_none() {
                 break;
             }
         }
         Ok(out)
+    }
+
+    /// All tools, following `nextCursor` pagination.
+    pub async fn list_tools(&self, timeout: Duration) -> Result<Vec<ToolCard>> {
+        Ok(self.list_tools_raw(timeout).await?.iter().filter_map(|t| ToolCard::from_mcp(&self.name, t)).collect())
+    }
+
+    /// Raw `tools/list` entries, unmodified, following pagination.
+    pub async fn list_tools_raw(&self, timeout: Duration) -> Result<Vec<Value>> {
+        self.list_paged("tools/list", "tools", timeout).await
     }
 }
 

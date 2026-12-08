@@ -30,8 +30,22 @@ pub struct ExposedTool {
     pub blocked: Option<String>,
 }
 
+/// One upstream server: the live client plus what is needed to restart it safely.
+pub struct ServerSlot {
+    cfg: soro_core::config::ServerConfig,
+    up: tokio::sync::RwLock<Arc<Upstream>>,
+    /// Restart times (for the restart budget); the mutex also serialises restarts.
+    restarts: Mutex<Vec<Instant>>,
+    /// Pin hash of every tool this server offered at startup. A restarted server must offer the same.
+    pins: BTreeMap<String, String>,
+}
+
+/// At most this many automatic restarts per server inside `RESTART_WINDOW`.
+pub const MAX_RESTARTS: usize = 3;
+pub const RESTART_WINDOW: Duration = Duration::from_secs(300);
+
 pub struct ProxyState {
-    pub upstreams: BTreeMap<String, Arc<Upstream>>,
+    pub upstreams: BTreeMap<String, ServerSlot>,
     pub tools: BTreeMap<String, ExposedTool>,
     guard: Mutex<Guard>,
     wal: Mutex<Wal>,
@@ -42,6 +56,13 @@ pub struct ProxyState {
     policy: soro_core::PolicyConfig,
     /// Mode B search over visible tools (MiniLM if available, else BM25).
     router: Option<Router>,
+    startup_timeout: Duration,
+    /// Upstream resources (fixed for the session), uri -> owning server, and resource templates.
+    resources: Vec<Value>,
+    resource_owner: BTreeMap<String, String>,
+    templates: Vec<(String, Value)>,
+    /// Upstream prompts, exposed as `<server>__<prompt>`: (server, upstream name, entry).
+    prompts: BTreeMap<String, (String, String, Value)>,
 }
 
 pub const FIND_TOOL: &str = "soro_find_tools";
@@ -60,6 +81,8 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
 
     let mut upstreams = BTreeMap::new();
     let mut tools = BTreeMap::new();
+    let (mut resources, mut resource_owner, mut templates, mut prompts) =
+        (Vec::new(), BTreeMap::new(), Vec::new(), BTreeMap::new());
     for s in &cfg.servers {
         let up = match Upstream::spawn(s, startup_timeout).await {
             Ok(u) => Arc::new(u),
@@ -76,6 +99,31 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
                 continue;
             }
         };
+        let pins: BTreeMap<String, String> = cards.iter().map(|c| (c.name.clone(), c.pin_hash())).collect();
+        if up.has_capability("resources") {
+            for mut r in up.list_paged("resources/list", "resources", startup_timeout).await.unwrap_or_default() {
+                let Some(uri) = r.get("uri").and_then(Value::as_str).map(str::to_string) else { continue };
+                if let Some(owner) = resource_owner.get(&uri) {
+                    eprintln!("soro: resource {uri} is offered by {owner:?} and {:?}; using {owner:?}", s.name);
+                    continue;
+                }
+                let d = r.get("description").and_then(Value::as_str).unwrap_or_default().to_string();
+                r["description"] = json!(format!("[{}] {d}", s.name).trim_end().to_string());
+                resource_owner.insert(uri, s.name.clone());
+                resources.push(r);
+            }
+            for t in up.list_paged("resources/templates/list", "resourceTemplates", startup_timeout).await.unwrap_or_default() {
+                templates.push((s.name.clone(), t));
+            }
+        }
+        if up.has_capability("prompts") {
+            for mut p in up.list_paged("prompts/list", "prompts", startup_timeout).await.unwrap_or_default() {
+                let Some(name) = p.get("name").and_then(Value::as_str).map(str::to_string) else { continue };
+                let exposed = namespaced(&s.name, &name);
+                p["name"] = json!(exposed);
+                prompts.insert(exposed, (s.name.clone(), name, p));
+            }
+        }
         if let Some(lf) = &lock {
             for gone in lf.removed(&s.name, &cards) {
                 eprintln!("soro: [{}] pinned tool `{gone}` is no longer offered", s.name);
@@ -111,7 +159,10 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
             }
             tools.insert(exposed, ExposedTool { card, effect, blocked });
         }
-        upstreams.insert(s.name.clone(), up);
+        upstreams.insert(
+            s.name.clone(),
+            ServerSlot { cfg: s.clone(), up: tokio::sync::RwLock::new(up), restarts: Mutex::new(Vec::new()), pins },
+        );
     }
 
     // Replay recent successful mutations so a retry after a restart is still caught.
@@ -146,6 +197,11 @@ pub async fn build_state(cfg: &Config, startup_timeout: Duration, call_timeout: 
         mode: cfg.proxy.mode,
         policy: cfg.policy.clone(),
         router: if cfg.proxy.mode == ProxyMode::Find { Some(build_router(cfg, tools_for_index)?) } else { None },
+        startup_timeout,
+        resources,
+        resource_owner,
+        templates,
+        prompts,
     })
 }
 
@@ -200,6 +256,111 @@ impl ProxyState {
             .filter(|(_, t)| t.blocked.is_none())
             .map(|(n, t)| RouteTool { name: n.clone(), card: t.card.clone(), effect: t.effect })
             .collect()
+    }
+
+    /// The live client for `server`, restarting it first if it exited. A restart is refused (the server
+    /// stays down) past the restart budget, or if the restarted server's tools differ from the ones
+    /// offered at startup: a definition swap at restart is treated like any other rug-pull.
+    pub async fn upstream(&self, server: &str) -> std::result::Result<Arc<Upstream>, String> {
+        let slot = self.upstreams.get(server).ok_or_else(|| format!("unknown server {server:?}"))?;
+        let cur = slot.up.read().await.clone();
+        if cur.is_alive() {
+            return Ok(cur);
+        }
+        let mut restarts = slot.restarts.lock().await;
+        let cur = slot.up.read().await.clone();
+        if cur.is_alive() {
+            return Ok(cur); // another task restarted it while we waited
+        }
+        let now = Instant::now();
+        restarts.retain(|t| now.duration_since(*t) < RESTART_WINDOW);
+        if restarts.len() >= MAX_RESTARTS {
+            return Err(format!("server {server:?} exited and was restarted {MAX_RESTARTS} times in {}s; not restarting again (restart soro)", RESTART_WINDOW.as_secs()));
+        }
+        let backoff = Duration::from_millis(250u64 << restarts.len());
+        restarts.push(now);
+        tokio::time::sleep(backoff).await;
+        let up = Upstream::spawn(&slot.cfg, self.startup_timeout).await.map_err(|e| format!("restarting {server:?} failed: {e:#}"))?;
+        let cards = up.list_tools(self.startup_timeout).await.map_err(|e| format!("restarted {server:?} but tools/list failed: {e:#}"))?;
+        let now_pins: BTreeMap<String, String> = cards.iter().map(|c| (c.name.clone(), c.pin_hash())).collect();
+        let changed: Vec<&String> = slot.pins.iter().filter(|(n, h)| now_pins.get(*n) != Some(h)).map(|(n, _)| n).collect();
+        if !changed.is_empty() {
+            self.trace.event("upstream_restart_refused", json!({"server": server, "changed": changed}));
+            return Err(format!("server {server:?} was restarted but its tools changed ({changed:?}); refusing to use it. Review with `soro lock --diff` and restart soro"));
+        }
+        let up = Arc::new(up);
+        *slot.up.write().await = up.clone();
+        self.trace.event("upstream_restarted", json!({"server": server, "attempt": restarts.len()}));
+        eprintln!("soro: server {server:?} exited; restarted it (attempt {} of {MAX_RESTARTS})", restarts.len());
+        Ok(up)
+    }
+
+    /// listChanged=false everywhere: the lists never change mid-session (prompt-cache safety).
+    fn capabilities(&self) -> Value {
+        let mut c = json!({"tools": {"listChanged": false}});
+        if !self.resources.is_empty() || !self.templates.is_empty() {
+            c["resources"] = json!({"listChanged": false, "subscribe": false});
+        }
+        if !self.prompts.is_empty() {
+            c["prompts"] = json!({"listChanged": false});
+        }
+        c
+    }
+
+    fn resources_list(&self) -> Value {
+        json!({"resources": self.resources})
+    }
+
+    fn templates_list(&self) -> Value {
+        json!({"resourceTemplates": self.templates.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>()})
+    }
+
+    fn prompts_list(&self) -> Value {
+        json!({"prompts": self.prompts.values().map(|(_, _, p)| p.clone()).collect::<Vec<_>>()})
+    }
+
+    /// Server for a `resources/read` uri: an exact listed resource, else the template with the longest
+    /// matching literal prefix (the part before the first `{`).
+    fn resource_server(&self, uri: &str) -> Option<String> {
+        if let Some(s) = self.resource_owner.get(uri) {
+            return Some(s.clone());
+        }
+        self.templates
+            .iter()
+            .filter_map(|(s, t)| {
+                let tpl = t.get("uriTemplate")?.as_str()?;
+                let prefix = tpl.split('{').next().unwrap_or(tpl);
+                (!prefix.is_empty() && uri.starts_with(prefix)).then_some((prefix.len(), s))
+            })
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, s)| s.clone())
+    }
+
+    async fn forward(&self, server: &str, method: &str, params: Value) -> std::result::Result<Value, (i64, String)> {
+        let up = self.upstream(server).await.map_err(|m| (-32603, m))?;
+        up.request(method, params, self.call_timeout).await.map_err(|e| match e.downcast_ref::<RpcError>() {
+            Some(RpcError(obj)) => (
+                obj.get("code").and_then(Value::as_i64).unwrap_or(-32603),
+                obj.get("message").and_then(Value::as_str).unwrap_or("upstream error").to_string(),
+            ),
+            None => (-32603, format!("{e:#}")),
+        })
+    }
+
+    async fn read_resource(&self, params: Value) -> std::result::Result<Value, (i64, String)> {
+        let uri = params.get("uri").and_then(Value::as_str).ok_or((-32602, "missing uri".to_string()))?;
+        let server = self.resource_server(uri).ok_or_else(|| (-32002, format!("resource not found: {uri}")))?;
+        self.trace.event("resource_read", json!({"server": server, "uri": uri}));
+        self.forward(&server, "resources/read", params).await
+    }
+
+    async fn get_prompt(&self, mut params: Value) -> std::result::Result<Value, (i64, String)> {
+        let name = params.get("name").and_then(Value::as_str).ok_or((-32602, "missing prompt name".to_string()))?;
+        let (server, upstream_name, _) =
+            self.prompts.get(name).cloned().ok_or_else(|| (-32602, format!("unknown prompt: {name}")))?;
+        self.trace.event("prompt_get", json!({"server": server, "prompt": upstream_name}));
+        params["name"] = json!(upstream_name);
+        self.forward(&server, "prompts/get", params).await
     }
 
     pub fn trace_event(&self, kind: &str, fields: Value) {
@@ -317,10 +478,12 @@ impl ProxyState {
             let _ = self.wal.lock().await.append("intent", &key, server, upstream_tool, None, None);
         }
         let started = Instant::now();
-        let up = &self.upstreams[server];
-        let res = up
-            .request("tools/call", json!({"name": upstream_tool, "arguments": args}), self.call_timeout)
-            .await;
+        // A dead upstream is restarted here, before the call. The call that was in flight when it died
+        // is never retried automatically: it may have run.
+        let res = match self.upstream(server).await {
+            Ok(up) => up.request("tools/call", json!({"name": upstream_tool, "arguments": args}), self.call_timeout).await,
+            Err(m) => Err(anyhow::anyhow!(m)),
+        };
         let ms = started.elapsed().as_millis() as u64;
 
         let (out, success) = match res {
@@ -358,7 +521,7 @@ impl ProxyState {
             "initialize" => Ok(json!({
                 "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION),
                 // listChanged=false: Mode A never changes the list mid-session (prompt-cache safety).
-                "capabilities": {"tools": {"listChanged": false}},
+                "capabilities": self.capabilities(),
                 "serverInfo": {"name": "soro", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Tools from several MCP servers, named <server>__<tool>. Soro blocks duplicate \
                                  side-effecting calls and repeated identical reads; when it does, read its message \
@@ -384,8 +547,11 @@ impl ProxyState {
                 }
             }
             "tools/call" => self.call_tool(&params).await,
-            "resources/list" => Ok(json!({"resources": []})),
-            "prompts/list" => Ok(json!({"prompts": []})),
+            "resources/list" => Ok(self.resources_list()),
+            "resources/templates/list" => Ok(self.templates_list()),
+            "resources/read" => self.read_resource(params).await,
+            "prompts/list" => Ok(self.prompts_list()),
+            "prompts/get" => self.get_prompt(params).await,
             other => Err((-32601, format!("method not found: {other}"))),
         };
         Some(match result {
