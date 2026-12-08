@@ -107,6 +107,10 @@ impl CheckpointStore {
         self.checkpoints.iter().find(|c| c.id == id)
     }
 
+    pub fn all(&self) -> &[Checkpoint] {
+        &self.checkpoints
+    }
+
     pub fn last(&self) -> Option<&Checkpoint> {
         self.checkpoints.last()
     }

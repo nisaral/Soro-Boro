@@ -7,6 +7,7 @@ import json, pathlib, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SORO = sys.argv[1]
+NL = chr(10)
 ok = True
 SEEN = {"after_rollback_has_garbage": None}
 
@@ -127,7 +128,13 @@ srv = ThreadingHTTPServer(("127.0.0.1", 0), Model)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 
-def workspace(term="", max_steps=30, docs=None):
+def posix(p):
+    if sys.platform != "win32":
+        return str(p)
+    return subprocess.run(["cygpath", "-u", str(p)], capture_output=True, text=True).stdout.strip()
+
+
+def workspace(term="", max_steps=30, docs=None, container=False):
     d = pathlib.Path(tempfile.mkdtemp(prefix="soro-term-"))
     ws = d / "ws"
     ws.mkdir()
@@ -135,6 +142,7 @@ def workspace(term="", max_steps=30, docs=None):
     (ws / "test_calc.py").write_text("from calc import add\nassert add(2, 3) == 5, 'add is wrong'\nprint('ALL OK')\n")
     (ws / "spam.py").write_text("for i in range(300):\n    print('ERROR: disk on fire' if i == 150 else f'progress {i}')\n")
     (ws / "junk").mkdir()
+    (d / "host").mkdir()
     corpus = ""
     if docs:
         (d / "corpus").mkdir()
@@ -148,7 +156,8 @@ wal = {json.dumps(str(d / "wal.jsonl"))}
 max_steps = {max_steps}
 max_wall_s = 300
 [run.terminal]
-workdir = {json.dumps(str(ws))}
+workdir = {json.dumps(str(d / "host") if container else str(ws))}
+{f"exec_prefix = ['env']{NL}container_root = {json.dumps(posix(ws))}" if container else ""}
 cmd_timeout_s = 30
 {term}
 {corpus}
@@ -232,6 +241,21 @@ check(not ev(r, "rollback") and ev(r, "stuck_warning") and r["outcome"]["status"
 d, ws = workspace("verify = false")
 r = run(d, "EMPTY reply")
 check(ev(r, "empty_reply") and r["outcome"]["answer"] == "Nothing to change.", "empty reply nudged once, not accepted as the answer")
+
+# I. container mode (exec prefix + container_root): the same gate, verifier sandbox and rollback,
+#    with snapshots, checkpoints (tar out/in) and file checks done through the exec prefix.
+d, ws = workspace(container=True)
+r = run(d, "BUILDFIX Fix calc.py so that `python test_calc.py` passes.", "--yes-for", "shell")
+check(r["outcome"]["status"] == "done" and [v["passed"] for v in r["verifications"]] == [False, True]
+      and (ws / "calc.py").read_text().strip().endswith("return a + b"),
+      f"container: gate + fix + sandboxed verifier ({[v['passed'] for v in r['verifications']]})")
+check(not (d / "host" / "calc.py").exists() and (d / "host" / ".soro").exists(), "container: soro state on the host, work in the container")
+check("cwd: " in json.dumps([e for e in ev(r, "msg") if e["message"]["role"] == "user"][0]), "container: fingerprint probed inside the container")
+d, ws = workspace("check_fail_limit = 3\nverify_llm = false", container=True)
+SEEN["after_rollback_has_garbage"] = None
+r = run(d, "ROLLBACK Rename nothing; just keep `python test_calc.py` passing.", "--yes-for", "shell")
+check(len(ev(r, "rollback")) == 1 and (ws / "calc.py").read_text() == "def add(a, b):\n    return a - b\n",
+      "container: rollback restores the workspace through tar")
 
 # F. approval: without --yes-for, a mutating command is declined; reads still run
 d, ws = workspace("verify = false")

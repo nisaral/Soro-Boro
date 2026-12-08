@@ -20,6 +20,7 @@ pub mod policy;
 pub mod tool;
 pub mod trace;
 pub mod wal;
+pub mod workspace;
 
 pub use config::Config;
 pub use guard::{Guard, GuardDecision, NoProgress, SideEffect};

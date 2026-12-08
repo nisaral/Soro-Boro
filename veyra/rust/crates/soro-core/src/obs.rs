@@ -88,6 +88,15 @@ impl FsSnapshot {
         d
     }
 
+    /// Build from (relative path, size, mtime ns) entries, e.g. listed inside a container.
+    pub fn from_entries(entries: impl IntoIterator<Item = (String, u64, u128)>) -> Self {
+        Self { files: entries.into_iter().map(|(p, s, m)| (p, (s, m))).collect() }
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&String, &(u64, u128))> {
+        self.files.iter()
+    }
+
     pub fn len(&self) -> usize {
         self.files.len()
     }

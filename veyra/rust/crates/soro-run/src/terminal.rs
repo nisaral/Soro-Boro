@@ -21,9 +21,9 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use soro_core::checkpoint::CheckpointStore;
+use soro_core::workspace::{resolve_program, Checkpoints, Remote, Workspace};
 use soro_core::contract::{self, Contract};
-use soro_core::obs::{self, FsSnapshot, ObsStore};
+use soro_core::obs::{self, ObsStore};
 use soro_core::phase::{budget_fraction, PhaseController, DEFAULT_FREEZE_DENY};
 use soro_core::{NoProgress, PolicyConfig, PolicyDecision};
 
@@ -38,9 +38,12 @@ pub const READ_OBS: &str = "read_obs";
 pub struct TerminalConfig {
     /// Workspace on the host (snapshots, checkpoints). Defaults to the current directory.
     pub workdir: Option<PathBuf>,
-    /// Prefix for every command, e.g. ["docker", "exec", "-w", "/app", "task-ctr"]. The workspace must
-    /// be bind-mounted at `workdir` for snapshots and checkpoints to see the container's files.
+    /// Prefix for every command, e.g. ["docker", "exec", "-i", "task-ctr"] (also podman, Harbor, ssh).
     pub exec_prefix: Vec<String>,
+    /// Workspace path inside the container, e.g. "/app". With `exec_prefix`, this makes snapshots,
+    /// checkpoints, the fingerprint and file checks run inside the container (needs sh, find, tar
+    /// there; no bind mount). Without it, the container's files must be bind-mounted at `workdir`.
+    pub container_root: Option<String>,
     /// Shell that runs one command string.
     pub shell: Vec<String>,
     pub cmd_timeout_s: u64,
@@ -71,6 +74,7 @@ impl Default for TerminalConfig {
         Self {
             workdir: None,
             exec_prefix: vec![],
+            container_root: None,
             shell: vec!["bash".into(), "-c".into()],
             cmd_timeout_s: 120,
             obs_lines: 40,
@@ -139,7 +143,10 @@ pub fn run_shell(t: &TerminalConfig, workdir: &Path, cmd: &str, timeout: Duratio
     let started = Instant::now();
     let mut argv: Vec<String> = t.exec_prefix.clone();
     argv.extend(t.shell.iter().cloned());
-    argv.push(cmd.to_string());
+    match (&t.container_root, t.exec_prefix.is_empty()) {
+        (Some(root), false) => argv.push(format!("cd {} && {cmd}", quote_path(root))),
+        _ => argv.push(cmd.to_string()),
+    }
     let mut c = Command::new(resolve_program(&argv[0]));
     c.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if t.exec_prefix.is_empty() {
@@ -205,26 +212,6 @@ fn kill_tree(pid: u32) {
     }
 }
 
-/// Windows looks in System32 before PATH, so a bare `bash` would be WSL's launcher rather than the
-/// Git/MSYS bash on PATH. Resolve bare names through PATH explicitly (System32 last).
-fn resolve_program(name: &str) -> PathBuf {
-    if !cfg!(windows) || name.contains(['/', '\\']) {
-        return PathBuf::from(name);
-    }
-    let Some(path) = std::env::var_os("PATH") else { return PathBuf::from(name) };
-    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    let sys = |d: &PathBuf| d.to_string_lossy().to_ascii_lowercase().contains("system32");
-    for d in dirs.iter().filter(|d| !sys(d)).chain(dirs.iter().filter(|d| sys(d))) {
-        for ext in ["", ".exe", ".cmd", ".bat"] {
-            let p = d.join(format!("{name}{ext}"));
-            if p.is_file() && !(ext.is_empty() && name.rsplit_once('.').is_none()) {
-                return p;
-            }
-        }
-    }
-    PathBuf::from(name)
-}
-
 fn tool_defs() -> Vec<Value> {
     vec![
         json!({"type": "function", "function": {"name": SHELL,
@@ -284,12 +271,16 @@ impl<'a> TerminalRun<'a> {
             (Some(lp.clone()), RunLog::open_new(&lp)?)
         };
         let obs_store = ObsStore::new(state_dir.join("obs").join(&id));
-        let mut ckpts = CheckpointStore::new(&workdir, state_dir.join("ckpt").join(&id))?;
+        let ws = match (&term.container_root, term.exec_prefix.is_empty()) {
+            (Some(root), false) => Workspace::Remote(Remote { prefix: term.exec_prefix.clone(), root: root.clone() }),
+            _ => Workspace::Local(workdir.clone()),
+        };
+        let mut ckpts = ws.checkpoints(&state_dir.join("ckpt").join(&id))?;
         let mut wal = soro_core::wal::Wal::open(&wal_path)?;
         let mut phase = PhaseController::new(term.explore_until, term.freeze_at);
         let mut np = NoProgress::new(term.stuck_threshold);
         let contract: Contract = contract::extract(task);
-        let initial = FsSnapshot::take(&workdir);
+        let initial = ws.snapshot();
         let mut rep = RunReport {
             id: id.clone(), outcome: Outcome::Error { detail: "not started".into() }, steps: 0, tool_calls: 0, writes_run: vec![],
             writes_declined: vec![], writes_proposed: vec![], verifications: vec![], resumed_from: None, prompt_tokens: 0,
@@ -297,7 +288,7 @@ impl<'a> TerminalRun<'a> {
         };
 
         let t0 = Instant::now();
-        let fp = obs::fingerprint(&workdir, Some(Duration::from_secs(term.task_timeout_s.unwrap_or(cfg.max_wall_s))));
+        let fp = ws.fingerprint(Some(Duration::from_secs(term.task_timeout_s.unwrap_or(cfg.max_wall_s))));
         let fp_ms = t0.elapsed().as_millis() as u64;
         log.ev("start", json!({"id": id, "task": task, "model": cfg.model.model, "mode": "terminal", "fingerprint_ms": fp_ms,
                                "contract": contract}));
@@ -392,8 +383,8 @@ impl<'a> TerminalRun<'a> {
                 if !term.verify || approval.plan_only {
                     break Outcome::Done { answer: reply.content };
                 }
-                let changed = initial.delta(&FsSnapshot::take(&workdir));
-                let failures = verify_gate(&cfg, &term, &workdir, &mut ckpts, &obs_store, &contract, corpus.as_ref(), task,
+                let changed = initial.delta(&ws.snapshot());
+                let failures = verify_gate(&cfg, &term, &workdir, &ws, &mut ckpts, &obs_store, &contract, corpus.as_ref(), task,
                                            &reply.content, &changed, &mut rep, &mut log).await;
                 rep.verifications.push(json!({"gate": gate_rejections + 1, "passed": failures.is_empty(), "failures": failures}));
                 if failures.is_empty() {
@@ -459,11 +450,11 @@ impl<'a> TerminalRun<'a> {
                                 } else {
                                     None
                                 };
-                                let before = FsSnapshot::take(&workdir);
+                                let before = ws.snapshot();
                                 let (t2, wd2, c2) = (term.clone(), workdir.clone(), cmd.clone());
                                 let timeout = Duration::from_secs(term.cmd_timeout_s);
                                 let (exit, out, dur) = tokio::task::spawn_blocking(move || run_shell(&t2, &wd2, &c2, timeout)).await?;
-                                let delta = before.delta(&FsSnapshot::take(&workdir));
+                                let delta = before.delta(&ws.snapshot());
                                 if let Some((key, _)) = &wal_seq {
                                     let st = if exit == Some(0) { "success" } else { "error" };
                                     let _ = wal.append("outcome", key, "terminal", SHELL, Some(st), Some(json!({"exit": exit, "delta": delta})));
@@ -574,12 +565,12 @@ async fn chat(cfg: &RunConfig, messages: &[Value], tools: &[Value]) -> Result<ll
 }
 
 /// Run `f` between a checkpoint and a restore: whatever it does to the workspace is undone.
-fn sandboxed<T>(ckpts: &mut CheckpointStore, workdir: &Path, f: impl FnOnce() -> T) -> T {
+fn sandboxed<T>(ckpts: &mut Checkpoints, ws: &Workspace, f: impl FnOnce() -> T) -> T {
     let ck = ckpts.take("verification sandbox", None, 0, false).ok();
-    let before = FsSnapshot::take(workdir);
+    let before = ws.snapshot();
     let out = f();
     if let Some(ck) = ck {
-        if !before.delta(&FsSnapshot::take(workdir)).is_empty() {
+        if !before.delta(&ws.snapshot()).is_empty() {
             let _ = ckpts.restore(ck);
         }
     }
@@ -593,7 +584,7 @@ fn quote_path(p: &str) -> String {
 /// The verification gate. Returns the list of failures (empty = pass).
 #[allow(clippy::too_many_arguments)]
 async fn verify_gate(
-    cfg: &RunConfig, term: &TerminalConfig, workdir: &Path, ckpts: &mut CheckpointStore, obs_store: &ObsStore, contract: &Contract,
+    cfg: &RunConfig, term: &TerminalConfig, workdir: &Path, ws: &Workspace, ckpts: &mut Checkpoints, obs_store: &ObsStore, contract: &Contract,
     corpus: Option<&Corpus>, task: &str, answer: &str, changed: &soro_core::obs::FsDelta, rep: &mut RunReport, log: &mut RunLog,
 ) -> Vec<String> {
     let mut failures = Vec::new();
@@ -608,7 +599,7 @@ async fn verify_gate(
     // 2. The task's own checks and configured checks: must exit 0. Sandboxed (read-only).
     let mut check_output = String::new();
     for c in term.verify_cmds.iter().chain(contract.commands.iter()) {
-        let (code, out, _) = sandboxed(ckpts, workdir, || run_shell(term, workdir, c, timeout));
+        let (code, out, _) = sandboxed(ckpts, ws, || run_shell(term, workdir, c, timeout));
         log.ev("verify_cmd", json!({"command": c, "exit": code}));
         check_output.push_str(&out);
         if code != Some(0) {
@@ -620,7 +611,7 @@ async fn verify_gate(
     let mut unseen_outputs = Vec::new();
     for lit in &contract.outputs {
         let in_files = changed.created.iter().chain(changed.modified.iter())
-            .any(|p| std::fs::read_to_string(workdir.join(p)).map(|t| t.contains(lit.as_str())).unwrap_or(false));
+            .any(|p| ws.read_file(p).map(|t| t.contains(lit.as_str())).unwrap_or(false));
         if !(in_files || check_output.contains(lit.as_str())) {
             unseen_outputs.push(lit.clone());
         }
@@ -634,7 +625,7 @@ async fn verify_gate(
         if contract.citations_required {
             let mut text = answer.to_string();
             for p in changed.created.iter().chain(changed.modified.iter()) {
-                if let Ok(t) = std::fs::read_to_string(workdir.join(p)) {
+                if let Some(t) = ws.read_file(p) {
                     text.push('\n');
                     text.push_str(&t);
                 }

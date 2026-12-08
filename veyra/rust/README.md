@@ -29,6 +29,37 @@ A single-binary MCP proxy that sits between your coding agent and your MCP serve
 
 No model is needed for the proxy, guard, lock, audit or hooks; `--no-default-features` builds a ~5.7 MB binary with no ML.
 
+## Terminal mode (`soro run --terminal`)
+
+A single-shell agent loop for Terminal-Bench-style tasks. There's no tool routing: the model gets `shell` and `read_obs`. All the control logic is deterministic Rust:
+
+- **Environment fingerprint.** Before turn 1, one probe captures the directory tree, the runtimes on PATH and the time limit.
+- **Long output is summarised.** Output over 40 lines is stored in `.soro/obs/` and replaced by a digest: exit code, duration, files changed, error lines, head and tail. `read_obs` pages or greps the rest.
+- **No-progress detection** uses exit code plus file changes, so it works even when every command string differs.
+- **Checkpoints.** The workspace is snapshotted before each command that may change it, linked to the WAL sequence number. When the run is stuck, it rolls back to the last clean checkpoint, removes the failed branch from the conversation, and gives the model a summary of what failed.
+- **Verification gate.** "Done" is intercepted:
+  - the acceptance contract taken from the task is checked: required files, the task's own checks, required output;
+  - every quotation must appear verbatim in the documents (`--corpus`);
+  - a fresh-context verifier inspects the workspace.
+  All of this runs between a snapshot and a restore, so verification can't change anything.
+- **Phases.** EXPLORE → EXECUTE → FREEZE & VERIFY, driven by budget used (FREEZE at 75%). Risky commands are refused during FREEZE.
+
+```toml
+[run.terminal]
+workdir = "/path/to/task"        # local workspace
+# Docker / podman / ssh: commands, snapshots, checkpoints and file checks run inside the container.
+# exec_prefix = ["docker", "exec", "-i", "task-ctr"]
+# container_root = "/app"        # needs sh, find and tar in the container; no bind mount
+cmd_timeout_s = 120
+freeze_at = 0.75
+max_rollbacks = 2
+verify_llm = true
+```
+
+`soro run --terminal "Fix the build so that \`make test\` passes" --yes-for shell`
+
+In container mode, checkpoints are `tar` archives streamed out of the container and stored on the host by content hash. A restore streams them back in, keeping file modes and timestamps. Snapshots use `find -printf`, with a `stat` fallback for busybox images. Tests: `tests/e2e/terminal_mode.py` (scripted, including container emulation) and `tests/e2e/terminal_docker.py` (a real Docker container).
+
 ## Interfaces beyond MCP
 
 - **`soro serve --http 127.0.0.1:8787`**: a local HTTP API for frameworks and chat UIs.
