@@ -82,9 +82,54 @@ pub struct RunConfig {
     /// Optional read-back verification map (`[run.verify]`): mutating_tool -> read_tool.
     #[serde(default)]
     pub verify: BTreeMap<String, String>,
+    /// Harness mechanisms (`[run.mechanisms]`), each switchable so a harness-evolution loop can
+    /// ablate or add them one at a time. Safety (gate, guard, lock, WAL) is never a mechanism.
+    #[serde(default)]
+    pub mechanisms: Mechanisms,
     /// Per-step summarising compaction (`[run.compact]`).
     #[serde(default)]
     pub compact: CompactConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mechanisms {
+    /// Feed provider-rejected malformed tool calls back to the model with the tool's parameters.
+    pub bad_call_recovery: bool,
+    /// Warn, then stop, when different calls keep failing with the same upstream error.
+    pub same_error_stop: bool,
+    /// Add each task clause's own top tools to the shortlist (multi-server tasks).
+    pub clause_shortlist: bool,
+    /// Offer `soro_find_tools` (catalog search) at every step.
+    pub find_tools: bool,
+    /// Nudge once when the model returns an empty turn.
+    pub empty_nudge: bool,
+    /// Repair malformed tool-call JSON locally (code fences, trailing commas, single quotes,
+    /// Python literals) instead of bouncing it back to the model. Off until promoted.
+    pub json_repair: bool,
+    /// Mark tool errors that come from the environment (permissions, a server refusing the
+    /// operation) so the model stops retrying them. Off until promoted.
+    pub env_error_hint: bool,
+    /// Before accepting "done", check that files the task asked to create exist; nudge once if not.
+    pub deliverable_check: bool,
+    /// Read provider rate-limit headers and wait before a request that would exceed them.
+    pub rate_pacing: bool,
+}
+
+impl Default for Mechanisms {
+    fn default() -> Self {
+        Self {
+            bad_call_recovery: true,
+            same_error_stop: true,
+            clause_shortlist: true,
+            find_tools: true,
+            empty_nudge: true,
+            json_repair: false,
+            env_error_hint: false,
+            deliverable_check: false,
+            rate_pacing: false,
+        }
+    }
 }
 fn d_steps() -> u32 {
     30
@@ -261,6 +306,115 @@ final answer and no tool calls.";
 
 /// Built-in harness tool that searches the whole catalog (never forwarded upstream).
 const FIND_TOOLS: &str = "soro_find_tools";
+
+/// Best-effort local repair of a model's malformed tool-call arguments. Returns an object or None.
+fn repair_json(raw: &str) -> Option<Value> {
+    let mut s = raw.trim().to_string();
+    // Code fences: ```json { ... } ```
+    if s.starts_with("```") {
+        s = s.trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim().to_string();
+    }
+    // Keep only the outermost object.
+    let (a, b) = (s.find('{')?, s.rfind('}')?);
+    if b <= a {
+        return None;
+    }
+    s = s[a..=b].to_string();
+    let try_parse = |t: &str| serde_json::from_str::<Value>(t).ok().filter(Value::is_object);
+    if let Some(v) = try_parse(&s) {
+        return Some(v);
+    }
+    // Trailing commas before } or ].
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if *c == ',' {
+            let next = chars[i + 1..].iter().find(|x| !x.is_whitespace());
+            if matches!(next, Some('}') | Some(']')) {
+                continue;
+            }
+        }
+        out.push(*c);
+    }
+    if let Some(v) = try_parse(&out) {
+        return Some(v);
+    }
+    // Python-style literals and single quotes (only when there are no double quotes to confuse).
+    let mut py = out.replace(": True", ": true").replace(": False", ": false").replace(": None", ": null");
+    if !py.contains('"') {
+        py = py.replace('\'', "\"");
+    }
+    try_parse(&py)
+}
+
+/// Tool errors caused by the environment rather than the model's arguments.
+fn is_env_error(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    [
+        "refusing to write",
+        "permission denied",
+        "eacces",
+        "eperm",
+        "access is denied",
+        "read-only file system",
+        "replaced while it was being opened",
+        "resource busy",
+        "disk full",
+        "no space left",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
+}
+
+/// Absolute file paths a task asks to produce ("write ... into /x/y.txt", "create ... /x/y.txt").
+fn task_deliverables(task: &str) -> Vec<String> {
+    let lower = task.to_ascii_lowercase();
+    if !["write", "create", "save", "copy", "into"].iter().any(|w| lower.contains(w)) {
+        return Vec::new();
+    }
+    let words: Vec<&str> = task.split_whitespace().collect();
+    let mut out = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let p = w.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '\'' | '"' | '(' | ')' | '`'));
+        let path = std::path::Path::new(p);
+        let prev = if i > 0 { words[i - 1].to_ascii_lowercase() } else { String::new() };
+        let target_word = matches!(prev.as_str(), "into" | "file" | "to" | "as" | "create" | "write");
+        if target_word && path.is_absolute() && path.extension().is_some() && !out.contains(&p.to_string()) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod mechanism_tests {
+    use super::*;
+
+    #[test]
+    fn repairs_common_malformed_json() {
+        assert_eq!(repair_json("```json\n{\"a\": 1}\n```"), Some(json!({"a": 1})));
+        assert_eq!(repair_json("{\"a\": 1, \"b\": [1, 2,],}"), Some(json!({"a": 1, "b": [1, 2]})));
+        assert_eq!(repair_json("{'path': 'x.txt', 'ok': True}"), Some(json!({"path": "x.txt", "ok": true})));
+        assert_eq!(repair_json("Sure! {\"q\": \"x\"} hope that helps"), Some(json!({"q": "x"})));
+        assert_eq!(repair_json("not json"), None);
+    }
+
+    #[test]
+    fn classifies_env_errors() {
+        assert!(is_env_error("Refusing to write: C:/x/b.txt was replaced while it was being opened"));
+        assert!(is_env_error("Error: EACCES: permission denied, open '/etc/x'"));
+        assert!(!is_env_error("Error: ENOENT: no such file or directory"));
+        assert!(!is_env_error("Invalid arguments: missing 'path'"));
+    }
+
+    #[test]
+    fn finds_task_deliverables() {
+        let abs = if cfg!(windows) { "C:/w/sum.txt" } else { "/w/sum.txt" };
+        let t = format!("Add 17 and 25, then write just the result into {abs}.");
+        assert_eq!(task_deliverables(&t), vec![abs.to_string()]);
+        assert!(task_deliverables("How many files are in /w/notes? Answer with the number.").is_empty());
+    }
+}
 
 /// Split a task into clauses for multi-intent shortlisting ("Read X, then store Y" -> 2 clauses).
 fn task_clauses(task: &str) -> Vec<String> {
@@ -632,7 +786,9 @@ pub async fn run_task_with_options(
 
     let mut last_sig: Option<String> = None;
     let mut bad_calls_in_a_row = 0u32;
+    llm::set_rate_pacing(cfg.mechanisms.rate_pacing);
     let mut empty_nudged = false;
+    let mut deliverable_nudged = false;
     let mut repeats = 0u32;
     let mut nudged = false;
     // Tool errors seen so far (text -> count): different arguments that keep failing the same way
@@ -720,7 +876,7 @@ pub async fn run_task_with_options(
         // Multi-step tasks ("read X, then store it in Y") span servers; one embedding of the whole
         // task lets the dominant clause crowd the others out. Add each clause's own top hits.
         let clauses = task_clauses(&effective_task);
-        if clauses.len() > 1 {
+        if cfg.mechanisms.clause_shortlist && clauses.len() > 1 {
             for clause in &clauses {
                 for c in router.candidates(clause, 3).1 {
                     if !offered.contains(&c.name) {
@@ -743,12 +899,12 @@ pub async fn run_task_with_options(
             })
             .collect();
         // Escape hatch: the shortlist can miss the tool a step needs; let the model search the catalog.
-        tool_defs.push(json!({"type": "function", "function": {
+        if cfg.mechanisms.find_tools { tool_defs.push(json!({"type": "function", "function": {
             "name": FIND_TOOLS,
             "description": "Search the full tool catalog when none of the offered tools fits what you need to do. \
                             Returns matching tool names and descriptions; they are offered to you from the next step on.",
             "parameters": {"type": "object", "properties": {"query": {"type": "string",
-                "description": "What you need to do, in plain words"}}, "required": ["query"]}}}));
+                "description": "What you need to do, in plain words"}}, "required": ["query"]}}})); }
 
         let compacted = maybe_compact_messages(&mut messages, &cfg.compact, &mut log, &mut rep).await;
         if compacted {
@@ -786,7 +942,7 @@ pub async fn run_task_with_options(
             Err(e) => match e.downcast_ref::<llm::BadToolCall>() {
                 // The provider rejected the model's malformed tool call: say what was wrong and let it
                 // retry (bounded by max_steps and by 5 in a row), instead of ending the run.
-                Some(bad) if bad_calls_in_a_row < 5 => {
+                Some(bad) if cfg.mechanisms.bad_call_recovery && bad_calls_in_a_row < 5 => {
                     bad_calls_in_a_row += 1;
                     log.ev("bad_tool_call", json!({"step": rep.steps, "message": bad.message}));
                     // Name the expected parameters of the tool the provider complained about.
@@ -854,7 +1010,7 @@ pub async fn run_task_with_options(
         if reply.tool_calls.is_empty() {
             // An empty turn (no text, no tool call) is not an answer: some models stop after
             // reasoning without emitting anything. Ask once to continue before accepting it.
-            if reply.content.trim().is_empty() && !empty_nudged {
+            if cfg.mechanisms.empty_nudge && reply.content.trim().is_empty() && !empty_nudged {
                 empty_nudged = true;
                 log.ev("empty_reply", json!({"step": rep.steps}));
                 let m = json!({"role": "user", "content":
@@ -863,12 +1019,37 @@ pub async fn run_task_with_options(
                 messages.push(m);
                 continue 'run;
             }
+            if cfg.mechanisms.deliverable_check && !deliverable_nudged && !approval.plan_only && !rep.writes_run.is_empty() {
+                let missing: Vec<String> =
+                    task_deliverables(&effective_task).into_iter().filter(|p| !std::path::Path::new(p).exists()).collect();
+                if !missing.is_empty() {
+                    deliverable_nudged = true;
+                    log.ev("deliverable_missing", json!({"step": rep.steps, "missing": missing}));
+                    let m = json!({"role": "user", "content": format!(
+                        "Before finishing: the task asks for {} but it does not exist yet. Create it, or explain why you cannot.",
+                        missing.join(", "))});
+                    log.ev("msg", json!({"message": m}));
+                    messages.push(m);
+                    continue 'run;
+                }
+            }
             break Outcome::Done { answer: reply.content };
         }
 
         for call in &reply.tool_calls {
             rep.tool_calls += 1;
-            let args: Value = match serde_json::from_str(&call.arguments) {
+            let parsed = serde_json::from_str::<Value>(&call.arguments);
+            let parsed = match parsed {
+                Err(_) if cfg.mechanisms.json_repair => match repair_json(&call.arguments) {
+                    Some(v) => {
+                        log.ev("json_repaired", json!({"tool": call.name}));
+                        Ok(v)
+                    }
+                    None => parsed,
+                },
+                other => other,
+            };
+            let args: Value = match parsed {
                 Ok(v @ Value::Object(_)) => v,
                 Ok(Value::Null) | Err(_) if call.arguments.trim().is_empty() => json!({}),
                 _ => {
@@ -920,7 +1101,7 @@ pub async fn run_task_with_options(
                 &mut upstream_error,
             )
             .await;
-            if upstream_error {
+            if cfg.mechanisms.same_error_stop && upstream_error {
                 let key = format!("{}: {}", call.name, cut(&content, 300));
                 let n = error_counts.entry(key.clone()).or_insert(0);
                 *n += 1;
@@ -929,6 +1110,13 @@ pub async fn run_task_with_options(
                     same_error = Some(key);
                 }
             }
+            let content = if cfg.mechanisms.env_error_hint && upstream_error && is_env_error(&content) {
+                log.ev("env_error", json!({"tool": call.name}));
+                format!("{content}\nsoro: this error comes from the environment or the server, not from your arguments. \
+                         Retrying with different arguments will not help; continue without it or report it.")
+            } else {
+                content
+            };
             let tm = json!({"role": "tool", "tool_call_id": call.id, "content": content});
             log.ev("msg", json!({"message": tm}));
             messages.push(tm);

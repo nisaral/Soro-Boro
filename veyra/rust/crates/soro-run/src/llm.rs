@@ -61,6 +61,62 @@ pub fn bad_tool_call(code: u16, body: &str) -> Option<BadToolCall> {
     hit.then(|| BadToolCall { message: msg.chars().take(500).collect() })
 }
 
+/// Proactive rate pacing (`[run.mechanisms] rate_pacing`): remember the provider's remaining-token
+/// budget and reset time from `x-ratelimit-*` headers, and wait before a request that would exceed it.
+static PACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BUDGET: std::sync::Mutex<Option<(u64, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+pub fn set_rate_pacing(on: bool) {
+    PACING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Parse durations like "134ms", "7.5s", "1m26.4s".
+pub fn parse_reset(s: &str) -> Option<Duration> {
+    let s = s.trim();
+    if let Some(ms) = s.strip_suffix("ms") {
+        return ms.parse::<f64>().ok().map(|v| Duration::from_secs_f64(v / 1000.0));
+    }
+    let mut total = 0.0;
+    let mut num = String::new();
+    for c in s.chars() {
+        match c {
+            '0'..='9' | '.' => num.push(c),
+            'h' | 'm' | 's' => {
+                let v: f64 = num.parse().ok()?;
+                total += v * match c { 'h' => 3600.0, 'm' => 60.0, _ => 1.0 };
+                num.clear();
+            }
+            _ => return None,
+        }
+    }
+    if !num.is_empty() {
+        total += num.parse::<f64>().ok()?;
+    }
+    Some(Duration::from_secs_f64(total))
+}
+
+fn pace_before(est_tokens: u64) {
+    if !PACING.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let wait = BUDGET.lock().ok().and_then(|b| {
+        let (remaining, reset_at) = (*b)?;
+        let now = std::time::Instant::now();
+        (est_tokens > remaining && reset_at > now).then(|| (reset_at - now).min(Duration::from_secs(60)))
+    });
+    if let Some(w) = wait {
+        std::thread::sleep(w);
+    }
+}
+
+fn record_budget(resp: &ureq::Response) {
+    let remaining = resp.header("x-ratelimit-remaining-tokens").and_then(|v| v.trim().parse::<u64>().ok());
+    let reset = resp.header("x-ratelimit-reset-tokens").and_then(parse_reset);
+    if let (Some(r), Some(d), Ok(mut b)) = (remaining, reset, BUDGET.lock()) {
+        *b = Some((r, std::time::Instant::now() + d));
+    }
+}
+
 pub fn chat(cfg: &LlmConfig, messages: &[Value], tools: &[Value]) -> Result<Reply> {
     chat_with_retry(cfg, messages, tools, 3, 500)
 }
@@ -84,13 +140,16 @@ pub fn chat_with_retry(
     }
 
     let mut last_err: Option<anyhow::Error> = None;
+    let est_tokens = (body.to_string().len() / 4) as u64 + 512;
     for attempt in 0..=max_retries {
+        pace_before(est_tokens);
         let mut req = ureq::post(&url).timeout(Duration::from_secs(cfg.timeout_s.max(1)));
         if let Some(k) = &key {
             req = req.set("Authorization", &format!("Bearer {k}"));
         }
         match req.send_json(body.clone()) {
             Ok(ok_resp) => {
+                record_budget(&ok_resp);
                 let resp: Value = ok_resp.into_json()?;
                 let mut reply = parse_reply(&resp)?;
                 reply.retries = attempt;
@@ -188,5 +247,18 @@ mod tests {
         assert!(bad_tool_call(400, r#"{"error":{"message":"Failed to parse tool call arguments"}}"#).is_some());
         assert!(bad_tool_call(400, r#"{"error":{"message":"model not found"}}"#).is_none());
         assert!(bad_tool_call(500, groq).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::*;
+
+    #[test]
+    fn parses_rate_limit_reset_formats() {
+        assert_eq!(parse_reset("134ms"), Some(Duration::from_millis(134)));
+        assert_eq!(parse_reset("7.5s"), Some(Duration::from_millis(7500)));
+        assert_eq!(parse_reset("1m26.4s"), Some(Duration::from_millis(86_400)));
+        assert_eq!(parse_reset("bogus"), None);
     }
 }

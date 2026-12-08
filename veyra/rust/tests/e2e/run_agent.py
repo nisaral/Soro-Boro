@@ -32,7 +32,19 @@ class Model(BaseHTTPRequestHandler):
             self.send_response(503); self.end_headers(); self.wfile.write(b"temporary outage")
             return
         msg = {"role": "assistant", "content": ""}
-        if "EMPTYONCE" in task:
+        if "BADJSON" in task:
+            if not tools_done:
+                msg["tool_calls"] = [{"id": "c0", "type": "function", "function": {"name": "shop__get_order", "arguments": "{'order': 'o1',}"}}]
+            else:
+                msg["content"] = "got: " + last[:30]
+        elif "DELIVER" in task:
+            if not tools_done:
+                msg["tool_calls"] = [tc("shop__refund", {"order": "o2"})]
+            elif not any("does not exist yet" in str(m.get("content")) for m in msgs):
+                msg["content"] = "done"
+            else:
+                msg["content"] = "cannot create the receipt file: no file tool"
+        elif "EMPTYONCE" in task:
             if not any("reply was empty" in str(m.get("content")) for m in msgs):
                 msg["content"] = ""          # model stops with nothing
             else:
@@ -199,4 +211,23 @@ check(r["outcome"]["status"] == "done" and fe and "shop__get_order" in fe[0]["fo
 d = setup()
 r = run(d, "EMPTYONCE say something")
 check(r["outcome"] == {"status": "done", "answer": "final: all good"}, f"empty reply nudged once ({r['outcome']})")
+# json_repair (flag): malformed args repaired locally; off -> model gets an error instead
+d = setup("""[run.mechanisms]
+json_repair = true
+""")
+r = run(d, "BADJSON look up o1")
+check(r["outcome"]["answer"].startswith("got: get_order ok"), f"json_repair on: call runs ({r['outcome']})")
+d = setup()
+r = run(d, "BADJSON look up o1")
+check("not a JSON object" in r["outcome"]["answer"] or r["outcome"]["answer"].startswith("got: soro:"), f"json_repair off: error to model ({r['outcome']})")
+
+# deliverable_check (flag): task names an output file that was never created -> nudged once
+d = setup("""[run.mechanisms]
+deliverable_check = true
+""")
+target = (d / "receipt.txt").as_posix()
+r = run(d, f"DELIVER refund order o2 and write a receipt into {target}", "--yes-for", "shop__refund")
+log = [json.loads(l) for l in open(r["log"], encoding="utf-8")]
+check(any(e["event"] == "deliverable_missing" for e in log) and "cannot create" in r["outcome"]["answer"],
+      f"deliverable_check nudges about the missing file ({r['outcome']})")
 print("ALL PASS" if ok else "SOME FAILED"); sys.exit(0 if ok else 1)
