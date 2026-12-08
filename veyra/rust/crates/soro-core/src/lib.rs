@@ -15,6 +15,7 @@ pub mod guard;
 pub mod hook;
 pub mod lock;
 pub mod obs;
+pub mod patch;
 pub mod phase;
 pub mod policy;
 pub mod tool;

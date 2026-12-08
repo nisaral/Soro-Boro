@@ -37,6 +37,8 @@ pub struct BadToolCall {
     /// The raw call the provider rejected (Groq `failed_generation`), when it returns one: lets the
     /// harness repair and run it instead of asking the model again.
     pub failed_generation: Option<String>,
+    /// The provider's error body (truncated), for diagnosis in the run log.
+    pub raw: String,
 }
 
 impl std::fmt::Display for BadToolCall {
@@ -62,7 +64,7 @@ pub fn bad_tool_call(code: u16, body: &str) -> Option<BadToolCall> {
         || lower.contains("failed to parse tool call")
         || lower.contains("invalid tool call");
     let failed_generation = err.get("failed_generation").and_then(Value::as_str).map(str::to_string);
-    hit.then(|| BadToolCall { message: msg.chars().take(500).collect(), failed_generation })
+    hit.then(|| BadToolCall { message: msg.chars().take(500).collect(), failed_generation, raw: body.chars().take(2000).collect() })
 }
 
 /// Recover (tool name, arguments) from a rejected raw generation. Handles a JSON object with

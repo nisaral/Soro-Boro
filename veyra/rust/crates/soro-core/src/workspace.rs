@@ -204,6 +204,41 @@ impl Workspace {
         }
     }
 
+    pub fn write_file(&self, rel: &str, content: &str) -> Result<()> {
+        match self {
+            Workspace::Local(p) => {
+                let f = p.join(rel);
+                if let Some(d) = f.parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                std::fs::write(&f, content).with_context(|| format!("writing {}", f.display()))
+            }
+            Workspace::Remote(r) => r
+                .sh_ok(&format!("mkdir -p \"$(dirname -- {q})\" && cat > {q}", q = sh_quote(rel)), Some(content.as_bytes()), Duration::from_secs(60))
+                .map(|_| ()),
+        }
+    }
+
+    pub fn delete_file(&self, rel: &str) -> Result<()> {
+        match self {
+            Workspace::Local(p) => std::fs::remove_file(p.join(rel)).with_context(|| format!("deleting {rel}")),
+            Workspace::Remote(r) => r.sh_ok(&format!("rm -f -- {}", sh_quote(rel)), None, Duration::from_secs(30)).map(|_| ()),
+        }
+    }
+
+    /// Run an `apply_patch` (Codex patch format) against this workspace. Returns (exit code, output).
+    pub fn apply_patch(&self, patch_text: &str) -> (i32, String) {
+        let ops = match crate::patch::parse(patch_text) {
+            Ok(o) => o,
+            Err(e) => return (1, format!("apply_patch: invalid patch: {e:#}")),
+        };
+        let res = crate::patch::apply(&ops, &mut |p| self.read_file(p), &mut |p, c| self.write_file(p, c), &mut |p| self.delete_file(p));
+        match res {
+            Ok(summary) => (0, format!("Success. Updated the following files:\n{}", summary.join("\n"))),
+            Err(e) => (1, format!("apply_patch: {e:#}\nNo files were changed by the failing hunk; re-read the file and send a patch whose context lines match it exactly.")),
+        }
+    }
+
     /// Checkpoint store for this workspace; blobs/archives are kept in `state_dir` on this machine.
     pub fn checkpoints(&self, state_dir: &Path) -> Result<Checkpoints> {
         Ok(match self {

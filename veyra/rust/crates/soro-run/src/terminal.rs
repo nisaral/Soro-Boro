@@ -395,7 +395,7 @@ impl<'a> TerminalRun<'a> {
                     // Otherwise say what is valid and let it try again, bounded, instead of ending the run.
                     Some(bad) if bad_calls < 5 => {
                         bad_calls += 1;
-                        log.ev("bad_tool_call", json!({"step": rep.steps, "message": bad.message}));
+                        log.ev("bad_tool_call", json!({"step": rep.steps, "message": bad.message, "raw": bad.raw}));
                         let m = json!({"role": "user", "content": format!(
                             "Your last tool call was rejected: {}.\nThe only tools are `shell` (arguments: {{\"command\": \"...\"}}) \
                              and `read_obs` (arguments: {{\"id\": \"...\", \"grep\": \"...\"}}). Arguments must be valid JSON: inside \
@@ -507,7 +507,19 @@ impl<'a> TerminalRun<'a> {
                                 let before = ws.snapshot();
                                 let (t2, wd2, c2) = (term.clone(), workdir.clone(), cmd.clone());
                                 let timeout = Duration::from_secs(term.cmd_timeout_s);
-                                let (exit, out, dur) = tokio::task::spawn_blocking(move || run_shell(&t2, &wd2, &c2, timeout)).await?;
+                                // `apply_patch` (the Codex patch format OpenAI models emit) is implemented by the
+                                // harness: the program is not in task containers. Same gate, checkpoint, WAL.
+                                let ws2 = ws.clone();
+                                let (exit, out, dur) = tokio::task::spawn_blocking(move || {
+                                    match soro_core::patch::extract_from_command(&c2) {
+                                        Some(p) => {
+                                            let t = Instant::now();
+                                            let (code, o) = ws2.apply_patch(&p);
+                                            (Some(code), o, t.elapsed())
+                                        }
+                                        None => run_shell(&t2, &wd2, &c2, timeout),
+                                    }
+                                }).await?;
                                 let delta = before.delta(&ws.snapshot());
                                 if let Some((key, _)) = &wal_seq {
                                     let st = if exit == Some(0) { "success" } else { "error" };

@@ -27,6 +27,8 @@ def tool(name, args, i):
 
 
 SALVAGE_GEN = '<|channel|>commentary to=functions.shell <|constrain|>json<|message|>{"command":"cat > proof.v <<\'EOF\'\nTheorem t : A \\/ B.\nEOF"}'
+PATCH_OK = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: calc.py\n@@\n def add(a, b):\n-    return a - b\n+    return a + b\n*** End Patch\nPATCH"
+PATCH_BAD = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: calc.py\n@@\n-    return nothing_like_this\n+    return 1\n*** End Patch\nPATCH"
 FIX = "printf 'def add(a, b):\\n    return a + b\\n' > calc.py"
 GOOD_QUOTE = "Either party may terminate this Lease on ninety (90) days written notice to the other party."
 
@@ -114,6 +116,15 @@ class Model(BaseHTTPRequestHandler):
                 self.wfile.write(err)
                 return
             msg["content"] = "Wrote the proof."
+        elif "APPLYPATCH" in task:
+            if n == 0:
+                msg["tool_calls"] = [sh(PATCH_BAD, 100)]
+            elif n == 1:
+                msg["tool_calls"] = [sh(PATCH_OK, 101)]
+            elif n == 2:
+                msg["tool_calls"] = [sh("python test_calc.py", 102)]
+            else:
+                msg["content"] = "Patched."
         elif "NOEDIT" in task:
             # Runs the failing check again and again without changing anything.
             if any("changed nothing or kept failing" in u for u in users):
@@ -307,6 +318,16 @@ r = run(d, "SALVAGE write the proof", "--yes-for", "shell")
 check(ev(r, "tool_call_salvaged") and not ev(r, "bad_tool_call") and (ws / "proof.v").exists()
       and (ws / "proof.v").read_text().strip() == "Theorem t : A \\/ B.",
       "rejected call salvaged from failed_generation, run through the gate, backslashes kept literal")
+
+# M. apply_patch (Codex patch format) implemented by the harness, local and in a container
+for container in (False, True):
+    d, ws = workspace("verify_llm = false", container=container)
+    r = run(d, "APPLYPATCH fix calc.py so that `python test_calc.py` passes", "--yes-for", "shell")
+    tools = [e["message"]["content"] for e in ev(r, "msg") if e["message"]["role"] == "tool"]
+    where = "container" if container else "local"
+    check("does not match" in tools[0] and "Success" in tools[1] and "M calc.py" in tools[1], f"apply_patch ({where}): bad hunk rejected clearly, good patch applied")
+    check((ws / "calc.py").read_text() == "def add(a, b):\n    return a + b\n" and r["verifications"][-1]["passed"],
+          f"apply_patch ({where}): file patched exactly, gate passed")
 
 # J. provider rejects a hallucinated tool (Groq tool_use_failed): recover instead of ending the run
 d, ws = workspace("verify = false")

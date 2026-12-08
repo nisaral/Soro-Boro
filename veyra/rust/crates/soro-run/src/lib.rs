@@ -358,7 +358,12 @@ fn repair_json(raw: &str) -> Option<Value> {
     }
     // Raw control characters and invalid escapes inside strings: the usual breakage when a model puts
     // a multi-line file (heredoc, source code with backslashes) into a JSON string argument.
-    if let Some(v) = try_parse(&fix_string_escapes(&out)) {
+    let fixed = fix_string_escapes(&out);
+    if let Some(v) = try_parse(&fixed) {
+        return Some(v);
+    }
+    // Unbalanced structure, e.g. `..."PATCH"]}"}` (a stray `]` and a dangling `"`).
+    if let Some(v) = try_parse(&balance_brackets(&fixed)) {
         return Some(v);
     }
     // Python-style literals and single quotes (only when there are no double quotes to confuse).
@@ -367,6 +372,58 @@ fn repair_json(raw: &str) -> Option<Value> {
         py = py.replace('\'', "\"");
     }
     try_parse(&py)
+}
+
+/// Outside strings: drop closers that match no opener, drop an unterminated string at the end (a
+/// dangling quote), and close whatever is still open.
+fn balance_brackets(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut stack: Vec<char> = Vec::new();
+    let (mut in_str, mut esc) = (false, false);
+    let mut str_start = 0usize; // byte offset in `out` where the current string began
+    for &c in &chars {
+        if in_str {
+            out.push(c);
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_str = true;
+                str_start = out.len();
+                out.push(c);
+            }
+            '{' | '[' => {
+                stack.push(c);
+                out.push(c);
+            }
+            '}' | ']' => {
+                let want = if c == '}' { '{' } else { '[' };
+                if stack.last() == Some(&want) {
+                    stack.pop();
+                    out.push(c);
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    if in_str {
+        out.truncate(str_start);
+        while out.ends_with(|c: char| c.is_whitespace() || c == ',' || c == ':') {
+            out.pop();
+        }
+    }
+    for open in stack.into_iter().rev() {
+        out.push(if open == '{' { '}' } else { ']' });
+    }
+    out
 }
 
 /// Inside JSON strings: escape raw newlines/tabs/CRs, and double a backslash that does not start a
@@ -555,6 +612,11 @@ mod mechanism_tests {
         let (n, a) = crate::llm::salvage_call(wrapped, "shell", repair_json).unwrap();
         assert_eq!((n.as_str(), a["id"].as_str().unwrap()), ("read_obs", "c003"));
         assert!(crate::llm::salvage_call("no json here", "shell", repair_json).is_none());
+        // The real Groq failed_generation from TB2 prove-plus-comm: stray `]` and dangling `"`.
+        let groq = "{\"name\": \"shell\", \"arguments\": {\"command\":\"apply_patch <<'PATCH'\\n*** Begin Patch\\n*** End Patch\\nPATCH\"]}\"}";
+        let (n, a) = crate::llm::salvage_call(groq, "shell", repair_json).unwrap();
+        assert_eq!(n, "shell");
+        assert_eq!(a["command"].as_str().unwrap(), "apply_patch <<'PATCH'\n*** Begin Patch\n*** End Patch\nPATCH");
     }
 
     #[test]
