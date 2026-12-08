@@ -1,0 +1,139 @@
+{
+ "summary": {
+  "model": "qwen/qwen3.8-27b",
+  "tasks": 10,
+  "passed": 4,
+  "unconfirmed_writes": 0,
+  "crashes": 4,
+  "median_wall_s": 409.9,
+  "total_tokens": 22082
+ },
+ "rows": [
+  {
+   "id": "t01_read_count",
+   "ok": true,
+   "status": "done",
+   "steps": 5,
+   "tool_calls": 2,
+   "writes_run": [],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 7062,
+   "completion_tokens": 111,
+   "wall_s": 58.3,
+   "answer": "2"
+  },
+  {
+   "id": "t02_write_summary",
+   "ok": true,
+   "status": "done",
+   "steps": 3,
+   "tool_calls": 2,
+   "writes_run": [
+    "fs__write_file"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 7274,
+   "completion_tokens": 148,
+   "wall_s": 71.6,
+   "answer": "Done. hello.txt contains 6 words (\"hello from soro, the tool firewall\"), and I wrote `6` to summary.txt."
+  },
+  {
+   "id": "t03_index",
+   "ok": true,
+   "status": "error",
+   "steps": 5,
+   "tool_calls": 2,
+   "writes_run": [
+    "fs__write_file"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 5203,
+   "completion_tokens": 120,
+   "wall_s": 463.5,
+   "answer": "model call failed: LLM request to https://api.groq.com/openai/v1/chat/completions returned HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01jnaq483"
+  },
+  {
+   "id": "t04_move",
+   "ok": false,
+   "status": "error",
+   "steps": 1,
+   "tool_calls": 0,
+   "writes_run": [],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "wall_s": 450.8,
+   "answer": "model call failed: LLM request to https://api.groq.com/openai/v1/chat/completions returned HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01jnaq483"
+  },
+  {
+   "id": "t05_memory",
+   "ok": true,
+   "status": "error",
+   "steps": 2,
+   "tool_calls": 1,
+   "writes_run": [
+    "memory__create_entities"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 2112,
+   "completion_tokens": 52,
+   "wall_s": 449.1,
+   "answer": "model call failed: LLM request to https://api.groq.com/openai/v1/chat/completions returned HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01jnaq483"
+  },
+  {
+   "id": "t06_cross_server",
+   "ok": false,
+   "error": "er checking the tool list.\nsoro: server \"fs\" failed to start, skipping it: initialize \"fs\": server \"fs\" did not answer initialize within 30s\nSecure MCP Filesystem Server running on stdio\nsoro: server \"memory\" failed to start, skipping it: initialize \"memory\": server \"memory\" did not answer initialize within 30s\nKnowledge Graph MCP Server running on stdio\nsoro: server \"everything\" failed to start, skipping it: initialize \"everything\": server \"everything\" did not answer initialize within 30s\nStarting default (STDIO) server...\nError: all configured MCP servers failed to start or returned 0 tools\n",
+   "wall_s": 100.4
+  },
+  {
+   "id": "t07_sum_to_file",
+   "ok": false,
+   "error": "er checking the tool list.\nsoro: server \"fs\" failed to start, skipping it: initialize \"fs\": server \"fs\" did not answer initialize within 30s\nSecure MCP Filesystem Server running on stdio\nsoro: server \"memory\" failed to start, skipping it: initialize \"memory\": server \"memory\" did not answer initialize within 30s\nKnowledge Graph MCP Server running on stdio\nsoro: server \"everything\" failed to start, skipping it: initialize \"everything\": server \"everything\" did not answer initialize within 30s\nStarting default (STDIO) server...\nError: all configured MCP servers failed to start or returned 0 tools\n",
+   "wall_s": 109.2
+  },
+  {
+   "id": "t08_declined",
+   "ok": false,
+   "error": "er checking the tool list.\nsoro: server \"fs\" failed to start, skipping it: initialize \"fs\": server \"fs\" did not answer initialize within 30s\nSecure MCP Filesystem Server running on stdio\nsoro: server \"memory\" failed to start, skipping it: initialize \"memory\": server \"memory\" did not answer initialize within 30s\nKnowledge Graph MCP Server running on stdio\nsoro: server \"everything\" failed to start, skipping it: initialize \"everything\": server \"everything\" did not answer initialize within 30s\nStarting default (STDIO) server...\nError: all configured MCP servers failed to start or returned 0 tools\n",
+   "wall_s": 96.7
+  },
+  {
+   "id": "t09_plan_only",
+   "ok": false,
+   "error": "timeout after 600.3s: ure MCP Filesystem Server running on stdio\nClient does not support MCP Roots, using allowed directories set from server args: [ 'C:\\\\Users\\\\nisar\\\\AppData\\\\Local\\\\Temp\\\\soro-r0-upnpw662\\\\work' ]\nsoro: server \"memory\" failed to start, skipping it: initialize \"memory\": server \"memory\" did not answer initialize within 30s\nKnowledge Graph MCP Server running on stdio\nStarting default (STDIO) server...\n",
+   "wall_s": 600.3
+  },
+  {
+   "id": "t10_find_edit",
+   "ok": false,
+   "status": "error",
+   "steps": 1,
+   "tool_calls": 0,
+   "writes_run": [],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "wall_s": 409.9,
+   "answer": "model call failed: LLM request to https://api.groq.com/openai/v1/chat/completions returned HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `qwen/qwen3.8-27b` in organization `org_01jnaq483"
+  }
+ ]
+}

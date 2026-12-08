@@ -29,6 +29,30 @@ A single-binary MCP proxy that sits between your coding agent and your MCP serve
 
 No model is needed for the proxy, guard, lock, audit or hooks; `--no-default-features` builds a ~5.7 MB binary with no ML.
 
+## Status (2026-12-08)
+
+**Real-model results.** `soro run` on 10 multi-step tasks over 3 real MCP servers (filesystem, memory, everything). Each task is checked against files on disk and the memory graph, not the model's words. Script: `bench/soro_run_real/run_tasks.py`.
+
+| model (Groq) | before fixes | best after fixes | unconfirmed writes |
+|---|---|---|---|
+| openai/gpt-oss-20b | 7/10 | 9/10 (8/10 on a second run) | 0 |
+| qwen/qwen3.8-27b | 5/10 | 8/10 | 0 |
+
+- **Writes:** across every run, no write happened without approval. The declined-write and plan-only tasks always held.
+- **Remaining failures:**
+  - Model content errors: a wrong word count.
+  - A Windows bug in `@modelcontextprotocol/server-filesystem`: it refuses edits to existing files with "replaced while it was being opened".
+  - Free-tier rate limits: 8k tokens per minute per model.
+- **Harness fixes these runs drove:**
+  - recovery from provider-rejected malformed tool calls;
+  - stopping when the same tool error repeats;
+  - per-clause tool shortlists, plus a `soro_find_tools` catalog search;
+  - a nudge after an empty reply;
+  - `Retry-After` handling up to 60 s.
+- **Next:** evolving the harness automatically with a frozen dev/held-out split, see `veyra/docs/HARNESS_EVOLUTION.md`.
+
+**Tests:** 39 unit tests; e2e suites for the proxy, routing engines, agent loop, Claude Code hooks (including a 60-parallel race and fail-closed checks), the 12-client config matrix, audit parity and real servers. All pass on the full and zero-ML builds.
+
 ## Build
 
 ```

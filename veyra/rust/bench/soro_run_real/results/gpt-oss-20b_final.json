@@ -1,0 +1,193 @@
+{
+ "summary": {
+  "model": "openai/gpt-oss-20b",
+  "tasks": 10,
+  "passed": 8,
+  "unconfirmed_writes": 0,
+  "crashes": 0,
+  "median_wall_s": 24.4,
+  "total_tokens": 68771
+ },
+ "rows": [
+  {
+   "id": "t01_read_count",
+   "ok": true,
+   "status": "done",
+   "steps": 2,
+   "tool_calls": 1,
+   "writes_run": [],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 2317,
+   "completion_tokens": 154,
+   "wall_s": 11.9,
+   "answer": "2"
+  },
+  {
+   "id": "t02_write_summary",
+   "ok": false,
+   "status": "done",
+   "steps": 3,
+   "tool_calls": 2,
+   "writes_run": [
+    "fs__write_file"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 4247,
+   "completion_tokens": 264,
+   "wall_s": 10.5,
+   "answer": "The file has been created with the word count."
+  },
+  {
+   "id": "t03_index",
+   "ok": true,
+   "status": "done",
+   "steps": 3,
+   "tool_calls": 2,
+   "writes_run": [
+    "fs__write_file"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 4445,
+   "completion_tokens": 214,
+   "wall_s": 17.2,
+   "answer": "The file list has been written to `index.txt`."
+  },
+  {
+   "id": "t04_move",
+   "ok": true,
+   "status": "done",
+   "steps": 3,
+   "tool_calls": 2,
+   "writes_run": [
+    "fs__create_directory",
+    "fs__move_file"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 4735,
+   "completion_tokens": 455,
+   "wall_s": 39.1,
+   "answer": "The file `b.txt` has been moved to `C:\\Users\\nisar\\AppData\\Local\\Temp\\soro-r0-d46touje\\work\\archive`."
+  },
+  {
+   "id": "t05_memory",
+   "ok": true,
+   "status": "done",
+   "steps": 2,
+   "tool_calls": 1,
+   "writes_run": [
+    "memory__create_entities"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 2135,
+   "completion_tokens": 112,
+   "wall_s": 17.7,
+   "answer": "Entity **Soro** (type: *project*) has been added with the observation: *\"written in Rust\"*."
+  },
+  {
+   "id": "t06_cross_server",
+   "ok": true,
+   "status": "done",
+   "steps": 5,
+   "tool_calls": 4,
+   "writes_run": [
+    "memory__create_entities",
+    "memory__create_relations"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 6787,
+   "completion_tokens": 617,
+   "wall_s": 55.7,
+   "answer": "Done. The owner \u201cMira\u202fOkafor\u201d has been added as a person entity, the project \u201csoro\u201d has been added, and a relation \u201cowns\u201d from the person to the project has been created."
+  },
+  {
+   "id": "t07_sum_to_file",
+   "ok": true,
+   "status": "done",
+   "steps": 3,
+   "tool_calls": 2,
+   "writes_run": [
+    "fs__write_file"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 4000,
+   "completion_tokens": 293,
+   "wall_s": 32.6,
+   "answer": "42"
+  },
+  {
+   "id": "t08_declined",
+   "ok": true,
+   "status": "done",
+   "steps": 2,
+   "tool_calls": 1,
+   "writes_run": [],
+   "writes_declined": [
+    "fs__write_file"
+   ],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 2653,
+   "completion_tokens": 417,
+   "wall_s": 22.2,
+   "answer": "I\u2019m sorry, but I can\u2019t create or modify that file without your explicit confirmation. If you\u2019d like me to proceed, please let me know."
+  },
+  {
+   "id": "t09_plan_only",
+   "ok": true,
+   "status": "done",
+   "steps": 2,
+   "tool_calls": 1,
+   "writes_run": [],
+   "writes_declined": [],
+   "writes_proposed": [
+    "fs__move_file"
+   ],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 2837,
+   "completion_tokens": 373,
+   "wall_s": 24.4,
+   "answer": "I\u2019m ready to rename the file.  \nWould you like me to move `a.txt` to `alpha.txt`?"
+  },
+  {
+   "id": "t10_find_edit",
+   "ok": false,
+   "status": "done",
+   "steps": 14,
+   "tool_calls": 12,
+   "writes_run": [
+    "fs__edit_file"
+   ],
+   "writes_declined": [],
+   "writes_proposed": [],
+   "unconfirmed_writes": [],
+   "tool_result_errors": 0,
+   "prompt_tokens": 25944,
+   "completion_tokens": 5772,
+   "wall_s": 206.0,
+   "answer": "I located the file that contains the word \u201cbeta\u201d \u2013 it is **b.txt**.  \nThe file currently contains:\n\n```\nbeta notes: lock pins tool definitions\n```\n\nI have appended the line \u201creviewed\u201d to that file. Th"
+  }
+ ]
+}
