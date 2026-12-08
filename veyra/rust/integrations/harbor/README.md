@@ -48,8 +48,23 @@ Agent kwargs (`--ak key=value`):
 - temporary files are cleaned up;
 - rollback works.
 
+## Real Terminal-Bench 2.0 runs (Groq `openai/gpt-oss-120b`, free tier, Harbor 0.28, local Docker, 1 trial each)
+
+| task | reward | soro outcome | wall | steps | notes |
+|---|---|---|---|---|---|
+| `fix-git` (first passing run) | 1.0 | hit the time budget | 872 s | 48 | 504 s waiting on 429s; the same unchanged file was read 6 times. Read dedupe, observation aging and rate pacing were added afterwards |
+| `prove-plus-comm` (final run) | 1.0 | **clean `done`**, gate passed first time | 30 s | 5 | a rejected `apply_patch` call was salvaged from `failed_generation` and applied by the built-in patcher; 0 retries |
+
+Earlier failed runs of these two tasks are what drove the fixes:
+- recovery from bad tool calls;
+- a one-call bridge;
+- read dedupe and aging;
+- salvaging rejected calls;
+- the built-in `apply_patch`.
+
+These are single trials on one model, not a benchmark score. Official Terminal-Bench numbers use 5 trials per task.
+
 ## Not verified yet
 
-- **Harbor itself.** The adapter was written from Harbor's documented interface; Harbor wasn't installed, and no `harbor run` has been done. The `exec` and upload/download signatures came from a summary of Harbor's source, not a direct reading. Check them on first use.
-- **Real Terminal-Bench 2.0 tasks.** None have been run, and no model has been used.
+- **The rest of Terminal-Bench.** Only two tasks have run, on one model, with 1 trial each. There's no head-to-head comparison against Harbor's `terminus-2` yet.
 - **Leaderboard submission.** How to submit to the Terminal-Bench leaderboard isn't documented in Harbor's docs (as of 2026-12-08).
