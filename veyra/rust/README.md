@@ -58,7 +58,7 @@ verify_llm = true
 
 `soro run --terminal "Fix the build so that \`make test\` passes" --yes-for shell`
 
-In container mode, checkpoints are `tar` archives streamed out of the container and stored on the host by content hash. A restore streams them back in, keeping file modes and timestamps. Snapshots use `find -printf`, with a `stat` fallback for busybox images. Tests: `tests/e2e/terminal_mode.py` (scripted, including container emulation) and `tests/e2e/terminal_docker.py` (a real Docker container).
+In container mode, checkpoints are `tar` archives streamed out of the container and stored on the host by content hash. A restore streams them back in, keeping file modes and timestamps. Snapshots use `find -printf`, with a `stat` fallback for busybox images. Tests: `tests/e2e/terminal_mode.py` (scripted, including container emulation) and `tests/e2e/terminal_docker.py` (a real Docker container, `python:3.12-slim`; all checks pass, verified 2026-12-08). The busybox `stat` fallback has not been run against a real busybox image yet.
 
 ## Interfaces beyond MCP
 
