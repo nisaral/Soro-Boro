@@ -175,6 +175,58 @@ impl Guard {
     }
 }
 
+/// No-progress detection from effects, not command strings: a command that fails without changing
+/// any file, or a mutating command that changes nothing, is "thrashing". `threshold` of those in a
+/// row is stuck, even when every command string is different. Read-only commands that succeed
+/// (exploration) and any command that changes files reset the streak.
+#[derive(Debug, Clone)]
+pub struct NoProgress {
+    pub threshold: u32,
+    streak: u32,
+}
+
+impl NoProgress {
+    pub fn new(threshold: u32) -> Self {
+        Self { threshold: threshold.max(1), streak: 0 }
+    }
+
+    /// Record one command. `exit` is None for a killed/timed-out command. Returns true when stuck.
+    pub fn observe(&mut self, exit: Option<i32>, files_changed: bool, mutating: bool) -> bool {
+        let failed = exit != Some(0);
+        if !files_changed && (failed || mutating) {
+            self.streak += 1;
+        } else {
+            self.streak = 0;
+        }
+        self.streak >= self.threshold
+    }
+
+    pub fn streak(&self) -> u32 {
+        self.streak
+    }
+
+    pub fn reset(&mut self) {
+        self.streak = 0;
+    }
+}
+
+#[cfg(test)]
+mod no_progress_tests {
+    use super::*;
+
+    #[test]
+    fn different_failing_commands_without_effect_are_stuck() {
+        let mut np = NoProgress::new(3);
+        assert!(!np.observe(Some(0), false, false), "successful read: exploration");
+        assert!(!np.observe(Some(1), false, true));
+        assert!(!np.observe(Some(2), false, true));
+        assert!(!np.observe(Some(0), true, true), "a change resets");
+        assert!(!np.observe(Some(1), false, true));
+        assert!(!np.observe(None, false, false));
+        assert!(np.observe(Some(127), false, false), "three failures with no effect in a row");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

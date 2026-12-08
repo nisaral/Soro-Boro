@@ -112,6 +112,16 @@ enum Cmd {
         /// Print the run report as JSON.
         #[arg(long)]
         json: bool,
+        /// Terminal mode: one `shell` tool, observation digests, checkpoints/rollback, verification gate,
+        /// phase controller (`[run.terminal]`). No MCP servers needed.
+        #[arg(long)]
+        terminal: bool,
+        /// Workspace for --terminal (default: [run.terminal].workdir or the current directory).
+        #[arg(long)]
+        workdir: Option<PathBuf>,
+        /// Source documents (text) for citation checks (overrides [run.documents].corpus_dir).
+        #[arg(long)]
+        corpus: Option<PathBuf>,
     },
     /// Write-ahead log commands.
     Wal {
@@ -431,12 +441,41 @@ async fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(feature = "agent")]
-        Cmd::Run { task, yes, yes_for, plan_only, resume, ephemeral, json } => {
+        Cmd::Run { task, yes, yes_for, plan_only, resume, ephemeral, json, terminal, workdir, corpus } => {
             use std::io::IsTerminal;
             if task.trim().is_empty() && resume.is_none() {
                 bail!("provide a task or `--resume <RUN_ID>`");
             }
-            let rcfg = soro_run::run_config(cfg.run.as_ref())?;
+            let mut rcfg = soro_run::run_config(cfg.run.as_ref())?;
+            if let Some(c) = corpus {
+                rcfg.documents.corpus_dir = Some(c);
+            }
+            if terminal {
+                if resume.is_some() {
+                    bail!("--resume is not supported with --terminal yet");
+                }
+                if let Some(w) = workdir {
+                    rcfg.terminal.workdir = Some(w);
+                }
+                let corpus = match &rcfg.documents.corpus_dir {
+                    Some(d) => Some(soro_run::cite::Corpus::load(d)?),
+                    None => None,
+                };
+                let approval = soro_run::Approval { yes_all: yes, yes_for, plan_only, interactive: std::io::stdin().is_terminal() };
+                let runs_dir = cfg.trace.wal.parent().map(|p| p.join("runs")).unwrap_or_else(|| PathBuf::from(".soro/runs"));
+                let term = rcfg.terminal.clone();
+                let rep = soro_run::terminal::TerminalRun {
+                    cfg: rcfg, term, approval, policy: &cfg.policy, wal_path: cfg.trace.wal.clone(), runs_dir, ephemeral, corpus,
+                }
+                .run(&task)
+                .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    println!("{:?}", rep.outcome);
+                }
+                return Ok(());
+            }
             let state = build_state(&cfg, Duration::from_secs(30), Duration::from_secs(300)).await?;
             if !cfg.servers.is_empty() && state.tools.is_empty() {
                 bail!("all configured MCP servers failed to start or returned 0 tools");

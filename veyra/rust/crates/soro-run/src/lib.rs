@@ -14,6 +14,9 @@
 
 pub mod llm;
 
+pub mod cite;
+pub mod terminal;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -89,6 +92,12 @@ pub struct RunConfig {
     /// Per-step summarising compaction (`[run.compact]`).
     #[serde(default)]
     pub compact: CompactConfig,
+    /// Terminal mode (`soro run --terminal`, `[run.terminal]`).
+    #[serde(default)]
+    pub terminal: terminal::TerminalConfig,
+    /// Document tasks: citation grounding against a corpus (`[run.documents]`).
+    #[serde(default)]
+    pub documents: cite::DocumentsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -847,6 +856,13 @@ pub async fn run_task_with_options(
     // Successful file writes this run: (tool, path, content), for deliverable landing.
     let mut written: Vec<(String, String, String)> = Vec::new();
     let mut recent: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    // Citation grounding for document tasks (`[run.documents]`): deterministic, in Rust.
+    let corpus = match &cfg.documents.corpus_dir {
+        Some(d) => Some(cite::Corpus::load(d)?),
+        None => None,
+    };
+    let cite_required = cfg.documents.always || soro_core::contract::extract(&effective_task).citations_required;
+    let mut cite_rejections = 0u32;
 
     // On `--resume`, finish any dangling tool_calls from an interrupted final assistant turn before polling the LLM again.
     if resume.is_some() {
@@ -1080,6 +1096,34 @@ pub async fn run_task_with_options(
                     let m = json!({"role": "user", "content": format!(
                         "Before finishing: the task asks for {} but it does not exist yet. Create it, or explain why you cannot.",
                         missing.join(", "))});
+                    log.ev("msg", json!({"message": m}));
+                    messages.push(m);
+                    continue 'run;
+                }
+            }
+            if let (Some(c), true) = (&corpus, cite_required && cite_rejections < cfg.documents.max_rejections) {
+                let mut text = reply.content.clone();
+                for p in task_deliverables(&effective_task) {
+                    // .docx deliverables written by bench/lab keep a text sidecar under output/.soro/.
+                    let path = std::path::Path::new(&p);
+                    let side = path.parent().map(|d| d.join(".soro").join(format!("{}.txt", path.file_name().unwrap_or_default().to_string_lossy())));
+                    if let Some(t) = side.and_then(|s| std::fs::read_to_string(s).ok()).or_else(|| std::fs::read_to_string(path).ok()) {
+                        text.push('\n');
+                        text.push_str(&t);
+                    }
+                }
+                let (checked, fails) = c.verify(&text, cfg.documents.min_quote_words);
+                log.ev("citations", json!({"checked": checked, "failed": fails.len()}));
+                if !fails.is_empty() {
+                    cite_rejections += 1;
+                    let lines: Vec<String> = fails.iter().map(|f| match (f.kind, &f.nearest) {
+                        ("document_not_found", _) => format!("- cited document {:?} is not among the source documents", f.quote),
+                        (_, Some((doc, near))) => format!("- not found verbatim: {:?}\n  closest source text ({doc}): {:?}", cut(&f.quote, 160), cut(near, 240)),
+                        _ => format!("- not found verbatim: {:?}", cut(&f.quote, 160)),
+                    }).collect();
+                    let m = json!({"role": "user", "content": format!(
+                        "soro citation check: some quotations do not appear verbatim in the source documents. Quote the documents \
+                         exactly (or paraphrase without quotation marks), then save the deliverable again and finish.\n{}", lines.join("\n"))});
                     log.ev("msg", json!({"message": m}));
                     messages.push(m);
                     continue 'run;

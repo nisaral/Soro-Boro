@@ -45,6 +45,17 @@ class Agent(BaseHTTPRequestHandler):
             msg["tool_calls"] = [tc("ws__list_documents", {})]
         elif len(tools) == 1:
             msg["tool_calls"] = [tc("ws__read_document", {"path": "nda.docx"}, 1)]
+        elif "CITEQ" in task and len(tools) == 2:
+            fixed = any("soro citation check" in str(m.get("content")) for m in msgs if m["role"] == "user")
+            q = "The confidentiality obligations last 24 months." if fixed else "The confidentiality obligations last forever and ever."
+            msg["tool_calls"] = [tc("ws__write_file", {"path": target, "content": f'Memo\nThe NDA states: "{q}"'}, 2)]
+        elif "CITEQ" in task and len(tools) >= 3:
+            fixed = any("soro citation check" in str(m.get("content")) for m in msgs if m["role"] == "user")
+            if fixed and len(tools) == 3:
+                q = "The confidentiality obligations last 24 months."
+                msg["tool_calls"] = [tc("ws__write_file", {"path": target, "content": f'Memo\nThe NDA states: "{q}"'}, 3)]
+            else:
+                msg["content"] = "Memo saved."
         elif len(tools) == 2:
             term = "24 months" if "24 months" in tools[1]["content"] else "unknown"
             name = "notes.md" if "WRONGNAME" in task else target
@@ -152,6 +163,20 @@ class Quiet(Agent):
 
 r = lab(tasks=("commercial/empty/scenario-01",))
 check(r["rows"][0]["n_passed"] == 0, "no deliverable -> every criterion fails")
+
+# Rust citation gate in the MCP loop: a fabricated quotation is sent back with the real text, then fixed.
+d = root / "tasks" / "commercial" / "cite" / "scenario-01"
+(d / "documents").mkdir(parents=True)
+(d / "documents" / "nda.docx").write_bytes(docx("MUTUAL NDA\nThe confidentiality obligations last 24 months."))
+(d / "task.json").write_text(json.dumps({"instructions": "CITEQ Write a memo that quotes the term clause verbatim. Save it as output/memo.md.", "criteria": crit}))
+r2 = lab(tasks=("commercial/cite/scenario-01",))
+saved = pathlib.Path(r2["rows"][0]["scores"]).parent / "output" / "memo.md"
+logp = r2["rows"][0]["log"]
+evs = [json.loads(l) for l in open(logp, encoding="utf-8")]
+cites = [e for e in evs if e["event"] == "citations"]
+check(len(cites) >= 2 and cites[0]["failed"] == 1 and cites[-1]["failed"] == 0,
+      f"citation gate (MCP loop): fabricated quote rejected, then verbatim quote accepted ({[c['failed'] for c in cites]})")
+check("last 24 months" in saved.read_text() and "forever" not in saved.read_text(), "final deliverable carries the verbatim quote")
 
 sys.path.insert(0, str(HERE.parent.parent / "bench" / "evolve"))
 import meta_harness as mh  # noqa: E402

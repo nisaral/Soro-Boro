@@ -32,7 +32,12 @@ pub struct Bm25 {
 
 impl Bm25 {
     pub fn new(tools: &[ToolCard]) -> Self {
-        let docs: Vec<Vec<String>> = tools.iter().map(|t| tokens(&doc_text(t))).collect();
+        Self::from_texts(&tools.iter().map(doc_text).collect::<Vec<_>>())
+    }
+
+    /// BM25 over arbitrary passages (document corpora for citation grounding).
+    pub fn from_texts(texts: &[String]) -> Self {
+        let docs: Vec<Vec<String>> = texts.iter().map(|t| tokens(t)).collect();
         let mut df = HashMap::new();
         for d in &docs {
             let mut seen: Vec<&String> = d.iter().collect();

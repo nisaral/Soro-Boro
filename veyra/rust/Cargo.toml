@@ -16,3 +16,37 @@ sha2 = "0.10"
 hex = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "net"] }
 clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+# Size-optimised by default (the zero-ML binary stays < 5 MB); ML kernels keep full speed below.
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.release.package.candle-core]
+opt-level = 3
+
+[profile.release.package.candle-nn]
+opt-level = 3
+
+[profile.release.package.candle-transformers]
+opt-level = 3
+
+[profile.release.package.gemm]
+opt-level = 3
+
+[profile.release.package.gemm-common]
+opt-level = 3
+
+[profile.release.package.gemm-f32]
+opt-level = 3
+
+[profile.release.package.gemm-f16]
+opt-level = 3
+
+[profile.release.package.tokenizers]
+opt-level = 3
+
+[profile.release.package.half]
+opt-level = 3

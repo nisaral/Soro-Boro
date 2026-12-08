@@ -1,0 +1,219 @@
+"""`soro run --terminal` end to end with a scripted model: observation digests, the verification gate,
+the sandboxed fresh-context verifier, rollback with branch pruning, no-progress detection, FREEZE,
+citation grounding and approval.
+  python tests/e2e/terminal_mode.py <abs path to soro binary>
+"""
+import json, pathlib, subprocess, sys, tempfile, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SORO = sys.argv[1]
+ok = True
+SEEN = {"after_rollback_has_garbage": None}
+
+
+def check(c, what):
+    global ok
+    ok &= bool(c)
+    print(("PASS " if c else "FAIL ") + what, flush=True)
+
+
+def sh(cmd, i):
+    return {"id": f"c{i}", "type": "function", "function": {"name": "shell", "arguments": json.dumps({"command": cmd})}}
+
+
+def tool(name, args, i):
+    return {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+
+
+FIX = "printf 'def add(a, b):\\n    return a + b\\n' > calc.py"
+GOOD_QUOTE = "Either party may terminate this Lease on ninety (90) days written notice to the other party."
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        msgs = b["messages"]
+        sysm, task = msgs[0]["content"], msgs[1]["content"]
+        tools = [m for m in msgs if m["role"] == "tool"]
+        users = [m["content"] for m in msgs if m["role"] == "user"]
+        n = len(tools)
+        last = tools[-1]["content"] if tools else ""
+        msg = {"role": "assistant", "content": ""}
+        if "independent verifier" in sysm:
+            # Tries to damage the workspace (must be undone), then passes.
+            if n == 0:
+                msg["tool_calls"] = [sh("rm -f calc.py && echo removed", 0)]
+            else:
+                msg["content"] = "Checked the tests.\nVERDICT: PASS"
+        elif "BUILDFIX" in task:
+            gate = any("verification gate" in u for u in users)
+            if not gate:
+                if n == 0:
+                    msg["tool_calls"] = [sh("python spam.py", 0)]
+                elif n == 1:
+                    obs_id = last.split("observation `")[1].split("`")[0] if "observation `" in last else "none"
+                    msg["tool_calls"] = [tool("read_obs", {"id": obs_id, "grep": "ERROR"}, 1)]
+                else:
+                    msg["content"] = "done"          # premature finish: the gate must catch it
+            else:
+                k = sum(1 for m in msgs[msgs.index(next(m for m in msgs if m["role"] == "user" and "verification gate" in m["content"])):] if m["role"] == "tool")
+                if k == 0:
+                    msg["tool_calls"] = [sh(FIX, 10)]
+                elif k == 1:
+                    msg["tool_calls"] = [sh("python test_calc.py", 11)]
+                else:
+                    msg["content"] = "Fixed add() and the tests pass."
+        elif "ROLLBACK" in task:
+            rolled = any("soro rollback" in u for u in users)
+            if rolled:
+                if SEEN["after_rollback_has_garbage"] is None:
+                    SEEN["after_rollback_has_garbage"] = "garbage(" in json.dumps([m for m in msgs if m["role"] in ("assistant", "tool")])
+                after = [m for m in msgs[[i for i, m in enumerate(msgs) if m["role"] == "user" and "soro rollback" in m["content"]][0]:] if m["role"] == "tool"]
+                msg["tool_calls"] = [sh("cat calc.py", 30)] if not after else None
+                if after:
+                    msg.pop("tool_calls")
+                    msg["content"] = "Reverted to the working version."
+            elif n == 0:
+                msg["tool_calls"] = [sh("echo 'garbage(' > calc.py", 20)]
+            else:
+                msg["tool_calls"] = [sh("python test_calc.py", 20 + n)]
+        elif "THRASH" in task:
+            msg["tool_calls"] = [sh(f"python missing_{n}.py", 40 + n)]
+        elif "FREEZE" in task:
+            if any("FREEZE & VERIFY" in u for u in users) and not any("refused during FREEZE" in t["content"] for t in tools):
+                msg["tool_calls"] = [sh("rm -rf junk", 50)]
+            elif any("refused during FREEZE" in t["content"] for t in tools):
+                msg["content"] = "Stopping as asked."
+            else:
+                msg["tool_calls"] = [sh("ls", 51 + n)]
+        elif "CITE" in task:
+            gate = any("quotation not found" in u for u in users)
+            if n == 0:
+                msg["tool_calls"] = [sh("echo 'The lease says \"either party may end the lease at any time without any notice whatsoever\".' > memo.md", 60)]
+            elif not gate:
+                msg["content"] = "Memo written."
+            elif n == 1:
+                msg["tool_calls"] = [sh(f"echo 'The lease says \"{GOOD_QUOTE}\" (lease.txt).' > memo.md", 61)]
+            else:
+                msg["content"] = "Memo fixed with the verbatim clause."
+        elif "APPROVE" in task:
+            msg["tool_calls"] = [sh("echo x > made.txt", 70)] if n == 0 else None
+            if n:
+                msg.pop("tool_calls")
+                msg["content"] = "ok"
+        data = json.dumps({"choices": [{"message": msg}], "usage": {"prompt_tokens": 20, "completion_tokens": 5}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+def workspace(term="", max_steps=30, docs=None):
+    d = pathlib.Path(tempfile.mkdtemp(prefix="soro-term-"))
+    ws = d / "ws"
+    ws.mkdir()
+    (ws / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (ws / "test_calc.py").write_text("from calc import add\nassert add(2, 3) == 5, 'add is wrong'\nprint('ALL OK')\n")
+    (ws / "spam.py").write_text("for i in range(300):\n    print('ERROR: disk on fire' if i == 150 else f'progress {i}')\n")
+    (ws / "junk").mkdir()
+    corpus = ""
+    if docs:
+        (d / "corpus").mkdir()
+        for k, v in docs.items():
+            (d / "corpus" / k).write_text(v)
+        corpus = f'[run.documents]\ncorpus_dir = {json.dumps(str(d / "corpus"))}\n'
+    (d / "soro.toml").write_text(f'''[trace]
+path = {json.dumps(str(d / "trace.jsonl"))}
+wal = {json.dumps(str(d / "wal.jsonl"))}
+[run]
+max_steps = {max_steps}
+max_wall_s = 300
+[run.terminal]
+workdir = {json.dumps(str(ws))}
+cmd_timeout_s = 30
+{term}
+{corpus}
+[run.model]
+base_url = "http://127.0.0.1:{srv.server_address[1]}/v1"
+model = "scripted"
+''')
+    return d, ws
+
+
+def run(d, task, *flags):
+    p = subprocess.run([SORO, "-c", str(d / "soro.toml"), "run", "--terminal", task, "--json", *flags], capture_output=True,
+                       text=True, encoding="utf-8", timeout=300, stdin=subprocess.DEVNULL)
+    if p.returncode or not p.stdout.strip():
+        print(p.stderr[-2000:])
+    r = json.loads(p.stdout)
+    r["events"] = [json.loads(l) for l in open(r["log"], encoding="utf-8")]
+    return r
+
+
+def ev(r, kind):
+    return [e for e in r["events"] if e["event"] == kind]
+
+
+# A. fingerprint, observation digest + read_obs, premature finish caught by the gate, verifier sandbox
+d, ws = workspace()
+r = run(d, "BUILDFIX Fix calc.py so that `python test_calc.py` passes.", "--yes-for", "shell")
+start = ev(r, "start")[0]
+check(start["fingerprint_ms"] < 100 and "calc.py" in json.dumps([e for e in ev(r, "msg") if e["message"]["role"] == "user"][0]), f"zero-turn fingerprint injected ({start['fingerprint_ms']} ms)")
+check(start["contract"]["commands"] == ["python test_calc.py"], "acceptance contract extracted (the task's check command)")
+tool_msgs = [e["message"]["content"] for e in ev(r, "msg") if e["message"]["role"] == "tool"]
+check("300 lines of output stored as observation" in tool_msgs[0] and "151: ERROR: disk on fire" in tool_msgs[0] and len(tool_msgs[0].splitlines()) < 40,
+      "300-line output replaced by a digest with the error anchor")
+check("151: ERROR: disk on fire" in tool_msgs[1], "read_obs greps the stored observation")
+check(len(r["verifications"]) == 2 and not r["verifications"][0]["passed"] and r["verifications"][1]["passed"],
+      f"gate blocked the premature finish, then passed ({[v['passed'] for v in r['verifications']]})")
+check("python test_calc.py" in json.dumps(r["verifications"][0]["failures"]), "gate failure names the failing check")
+check(r["outcome"]["status"] == "done" and (ws / "calc.py").read_text().strip().endswith("return a + b"),
+      "verifier's `rm calc.py` was undone (verification is sandboxed)")
+check(len(ev(r, "checkpoint")) >= 2 and all(c["wal_seq"] is not None for c in ev(r, "checkpoint")), "checkpoints are linked to WAL sequence numbers")
+
+# B. bad edit -> repeated failing check -> rollback to the clean checkpoint, failed branch pruned
+d, ws = workspace("check_fail_limit = 3\nverify_llm = false")
+r = run(d, "ROLLBACK Rename nothing; just keep `python test_calc.py` passing.", "--yes-for", "shell")
+rb = ev(r, "rollback")
+check(len(rb) == 1 and rb[0]["restored"]["restored"] == ["calc.py"], f"rollback restored calc.py ({rb[0]['restored'] if rb else None})")
+check((ws / "calc.py").read_text() == "def add(a, b):\n    return a - b\n", "workspace back to the checkpoint content")
+check(SEEN["after_rollback_has_garbage"] is False, "failed branch pruned: the model never sees the bad edit again")
+pm = [e["message"]["content"] for e in ev(r, "msg") if "soro rollback" in str(e["message"].get("content"))]
+check(pm and "garbage(" in pm[0] and "different approach" in pm[0], "post-mortem lists what failed")
+
+# C. different commands, no effect -> no-progress -> rollbacks -> warning -> stuck
+d, ws = workspace("stuck_threshold = 3\nmax_rollbacks = 1\nverify_llm = false", max_steps=30)
+r = run(d, "THRASH try things", "--yes-for", "shell")
+check(r["outcome"]["status"] == "stuck" and len(ev(r, "rollback")) == 1 and ev(r, "stuck_warning"),
+      f"no-progress by exit code + fs delta despite different commands ({r['outcome']['status']}, {r['steps']} steps)")
+
+# D. phase controller: EXECUTE then FREEZE, risky command refused
+d, ws = workspace("verify = false", max_steps=8)
+r = run(d, "FREEZE look around", "--yes-for", "shell")
+phases = [e["phase"] for e in ev(r, "phase")]
+check(phases == ["EXECUTE", "FREEZE"], f"phases advance EXECUTE -> FREEZE ({phases})")
+check(ev(r, "freeze_blocked") and (ws / "junk").exists(), "rm -rf refused during FREEZE")
+
+# E. document task: fabricated quote blocked with the nearest real passage, then fixed
+lease = ("LEASE AGREEMENT\nSection 9. Termination. " + GOOD_QUOTE + "\nSection 10. Rent is due monthly.")
+d, ws = workspace("verify_llm = false", docs={"lease.txt": lease})
+r = run(d, "CITE Write memo.md that quotes the termination clause verbatim.", "--yes-for", "shell")
+f = json.dumps(r["verifications"][0]["failures"]) if r["verifications"] else ""
+check("quotation not found verbatim" in f and "ninety (90) days" in f, "fabricated quote rejected, nearest real clause shown")
+check(r["verifications"][-1]["passed"] and GOOD_QUOTE in (ws / "memo.md").read_text(), "verbatim quote passes the gate")
+
+# F. approval: without --yes-for, a mutating command is declined; reads still run
+d, ws = workspace("verify = false")
+r = run(d, "APPROVE make a file")
+check(not (ws / "made.txt").exists() and r["writes_declined"] == ["shell"], "mutating shell command needs approval")
+
+print("ALL PASS" if ok else "SOME FAILED")
+sys.exit(0 if ok else 1)

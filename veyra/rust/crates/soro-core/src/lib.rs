@@ -8,17 +8,21 @@
 //! - [`trace`]: JSONL event trace
 
 pub mod audit;
+pub mod checkpoint;
 pub mod config;
+pub mod contract;
 pub mod guard;
 pub mod hook;
 pub mod lock;
+pub mod obs;
+pub mod phase;
 pub mod policy;
 pub mod tool;
 pub mod trace;
 pub mod wal;
 
 pub use config::Config;
-pub use guard::{Guard, GuardDecision, SideEffect};
+pub use guard::{Guard, GuardDecision, NoProgress, SideEffect};
 pub use hook::{evaluate_hook, ActionEvent, HookConfig, HookDecision, HookDecisionKind, HookStage};
 pub use policy::{PolicyActionKind, PolicyConfig, PolicyDecision, PolicyRule, PolicyTestReport};
 pub use lock::{LockCheck, LockFile};

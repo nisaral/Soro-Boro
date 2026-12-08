@@ -135,6 +135,9 @@ max_wall_s = {args.max_wall_s}
 max_retries = 6
 [run.mechanisms]
 {mech_toml}
+[run.documents]
+corpus_dir = {json.dumps(str(ws / ".corpus"))}
+always = {"true" if args.cite_always else "false"}
 [run.model]
 base_url = {json.dumps(args.base_url)}
 model = {json.dumps(args.model)}
@@ -152,6 +155,16 @@ def run_one(args, root, tid):
     else:
         (ws / "documents").mkdir()
     (ws / "output").mkdir()
+    # Plain-text copy of the documents for soro's Rust citation gate ([run.documents]).
+    from workspace_server import doc_text
+    corpus = ws / ".corpus"
+    corpus.mkdir()
+    for p in (ws / "documents").rglob("*"):
+        if p.is_file():
+            try:
+                (corpus / (p.relative_to(ws / "documents").as_posix().replace("/", "__") + ".txt")).write_text(doc_text(p), encoding="utf-8")
+            except Exception:
+                pass
     (ws / "soro.toml").write_text(soro_toml(ws, args), encoding="utf-8")
     t0 = time.time()
     flags = sum((["--yes-for", t] for t in WRITE_TOOLS), [])
@@ -207,6 +220,7 @@ def main():
     ap.add_argument("--judge-base-url", required=True)
     ap.add_argument("--judge-key-env")
     ap.add_argument("--mechanisms")
+    ap.add_argument("--cite-always", action="store_true", help="check quotations even when the task does not ask for quotes")
     ap.add_argument("--max-steps", type=int, default=60)
     ap.add_argument("--max-tokens", type=int, default=600000)
     ap.add_argument("--max-wall-s", type=int, default=1800)
