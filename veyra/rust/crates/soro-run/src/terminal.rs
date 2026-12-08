@@ -326,6 +326,10 @@ impl<'a> TerminalRun<'a> {
         let mut stuck_warned = false;
         let mut empty_nudged = false;
         let mut bad_calls = 0u32;
+        let mut salvaged = 0u32;
+        let salvage = |g: &str| llm::salvage_call(g, SHELL, crate::repair_json).filter(|(n, a)| {
+            (n == SHELL && a["command"].as_str().is_some_and(|c| !c.trim().is_empty())) || (n == READ_OBS && a["id"].is_string())
+        });
         // Read dedupe state: (output fingerprint, exit) -> (call id, workspace generation).
         let mut seen_reads: std::collections::HashMap<(String, Option<i32>), (String, u64)> = Default::default();
         let mut generation = 0u64;
@@ -377,14 +381,26 @@ impl<'a> TerminalRun<'a> {
             let reply = match chat(&cfg, &ctx, &tool_defs()).await {
                 Ok(r) => r,
                 Err(e) => match e.downcast_ref::<llm::BadToolCall>() {
-                    // The provider rejected the model's tool call (unknown tool, bad JSON): say what is
-                    // valid and let it try again, bounded, instead of ending the run.
+                    // The provider rejected the model's own call but returned it: repair it
+                    // deterministically and run it like any other call (same gate and approval).
+                    Some(bad) if bad.failed_generation.as_deref().and_then(|g| salvage(g)).is_some() => {
+                        let (name, args) = salvage(bad.failed_generation.as_deref().unwrap_or_default()).unwrap();
+                        log.ev("tool_call_salvaged", json!({"step": rep.steps, "tool": name, "message": bad.message}));
+                        salvaged += 1;
+                        llm::Reply {
+                            tool_calls: vec![llm::ToolCall { id: format!("salvaged_{salvaged}"), name, arguments: args.to_string() }],
+                            ..Default::default()
+                        }
+                    }
+                    // Otherwise say what is valid and let it try again, bounded, instead of ending the run.
                     Some(bad) if bad_calls < 5 => {
                         bad_calls += 1;
                         log.ev("bad_tool_call", json!({"step": rep.steps, "message": bad.message}));
                         let m = json!({"role": "user", "content": format!(
                             "Your last tool call was rejected: {}.\nThe only tools are `shell` (arguments: {{\"command\": \"...\"}}) \
-                             and `read_obs` (arguments: {{\"id\": \"...\", \"grep\": \"...\"}}). Use one of them.", bad.message)});
+                             and `read_obs` (arguments: {{\"id\": \"...\", \"grep\": \"...\"}}). Arguments must be valid JSON: inside \
+                             the command string write newlines as \\n, quotes as \\\" and backslashes as \\\\. For a long file, prefer \
+                             several shorter commands (e.g. printf '%s\\n' 'line 1' 'line 2' > file).", bad.message)});
                         log.ev("msg", json!({"message": m}));
                         messages.push(m);
                         continue 'run;
@@ -609,7 +625,7 @@ impl<'a> TerminalRun<'a> {
 
         rep.outcome = outcome;
         log.ev("end", json!({"outcome": rep.outcome, "steps": rep.steps, "tool_calls": rep.tool_calls, "phase": phase.current(),
-                             "rollbacks": rollbacks, "gate_rejections": gate_rejections, "read_dedupes": dedupes, "verifications": rep.verifications,
+                             "rollbacks": rollbacks, "gate_rejections": gate_rejections, "read_dedupes": dedupes, "salvaged_calls": salvaged, "verifications": rep.verifications,
                              "prompt_tokens": rep.prompt_tokens, "completion_tokens": rep.completion_tokens, "wall_s": started.elapsed().as_secs_f64()}));
         Ok(rep)
     }

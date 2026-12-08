@@ -26,6 +26,7 @@ def tool(name, args, i):
     return {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
 
 
+SALVAGE_GEN = '<|channel|>commentary to=functions.shell <|constrain|>json<|message|>{"command":"cat > proof.v <<\'EOF\'\nTheorem t : A \\/ B.\nEOF"}'
 FIX = "printf 'def add(a, b):\\n    return a + b\\n' > calc.py"
 GOOD_QUOTE = "Either party may terminate this Lease on ninety (90) days written notice to the other party."
 
@@ -102,6 +103,17 @@ class Model(BaseHTTPRequestHandler):
                 self.wfile.write(err)
                 return
             msg["content"] = "Recovered."
+        elif "SALVAGE" in task:
+            if n == 0:
+                err = json.dumps({"error": {"message": "Failed to parse tool call arguments as JSON", "type": "invalid_request_error",
+                                            "code": "tool_use_failed", "failed_generation": SALVAGE_GEN}}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.end_headers()
+                self.wfile.write(err)
+                return
+            msg["content"] = "Wrote the proof."
         elif "NOEDIT" in task:
             # Runs the failing check again and again without changing anything.
             if any("changed nothing or kept failing" in u for u in users):
@@ -288,6 +300,13 @@ check(ev(r, "stuck_warning") and r["outcome"]["status"] == "done" and r["steps"]
 check(SEEN["aged_seen"], "older outputs aged out of the request context")
 stub = [e["message"]["content"] for e in ev(r, "msg") if e["message"]["role"] == "tool" and "same output as" in str(e["message"]["content"])]
 check(stub and len(stub[0]) < 400, "dedupe reply is a short stub, not the file again")
+
+# L. rejected call with failed_generation (raw newlines, Coq backslash): repaired and run, intact
+d, ws = workspace("verify = false")
+r = run(d, "SALVAGE write the proof", "--yes-for", "shell")
+check(ev(r, "tool_call_salvaged") and not ev(r, "bad_tool_call") and (ws / "proof.v").exists()
+      and (ws / "proof.v").read_text().strip() == "Theorem t : A \\/ B.",
+      "rejected call salvaged from failed_generation, run through the gate, backslashes kept literal")
 
 # J. provider rejects a hallucinated tool (Groq tool_use_failed): recover instead of ending the run
 d, ws = workspace("verify = false")

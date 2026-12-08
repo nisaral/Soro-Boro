@@ -356,12 +356,80 @@ fn repair_json(raw: &str) -> Option<Value> {
     if let Some(v) = try_parse(&out) {
         return Some(v);
     }
+    // Raw control characters and invalid escapes inside strings: the usual breakage when a model puts
+    // a multi-line file (heredoc, source code with backslashes) into a JSON string argument.
+    if let Some(v) = try_parse(&fix_string_escapes(&out)) {
+        return Some(v);
+    }
     // Python-style literals and single quotes (only when there are no double quotes to confuse).
     let mut py = out.replace(": True", ": true").replace(": False", ": false").replace(": None", ": null");
     if !py.contains('"') {
         py = py.replace('\'', "\"");
     }
     try_parse(&py)
+}
+
+/// Inside JSON strings: escape raw newlines/tabs/CRs, and double a backslash that does not start a
+/// valid JSON escape (`\(` -> `\\(`). Outside strings nothing changes.
+fn fix_string_escapes(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    // A string with raw newlines/tabs was clearly written without JSON escaping, so its backslashes
+    // are literal (Coq `\/`, printf `\n`): keep them all, except an escaped quote.
+    let mut raw_mode = false;
+    {
+        let (mut in_s, mut esc) = (false, false);
+        for &c in &chars {
+            if in_s && !esc && (c == '\n' || c == '\t' || c == '\r') {
+                raw_mode = true;
+                break;
+            }
+            if esc {
+                esc = false;
+            } else if c == '\\' && in_s {
+                esc = true;
+            } else if c == '"' {
+                in_s = !in_s;
+            }
+        }
+    }
+    let valid_escapes = if raw_mode { "\"" } else { "\"\\/bfnrtu" };
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut in_str = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if !in_str {
+            if c == '"' {
+                in_str = true;
+            }
+            out.push(c);
+        } else {
+            match c {
+                '\\' => {
+                    let next = chars.get(i + 1).copied();
+                    match next {
+                        Some(n) if valid_escapes.contains(n) => {
+                            out.push('\\');
+                            out.push(n);
+                            i += 1;
+                        }
+                        _ => out.push_str("\\\\"),
+                    }
+                }
+                '"' => {
+                    in_str = false;
+                    out.push('"');
+                }
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Tool errors caused by the environment rather than the model's arguments.
@@ -463,6 +531,30 @@ mod mechanism_tests {
         }
         assert!(in_cycle(&win, "a"));
         assert!(!in_cycle(&win, "c"));
+    }
+
+    #[test]
+    fn repairs_raw_newlines_and_invalid_escapes_in_strings() {
+        // A heredoc with real newlines and Coq's `\/` and an invalid `\(` inside a JSON string.
+        let raw = "{\"command\": \"cat > p.v <<'EOF'\nTheorem t : A \\/ B.\nProof. intros \\(x). Qed.\nEOF\"}";
+        assert!(serde_json::from_str::<Value>(raw).is_err());
+        let v = repair_json(raw).unwrap();
+        // Unescaped writer: backslashes stay literal, so Coq's `\/` survives.
+        assert_eq!(v["command"].as_str().unwrap(), "cat > p.v <<'EOF'\nTheorem t : A \\/ B.\nProof. intros \\(x). Qed.\nEOF");
+        // Properly escaped strings with only an invalid escape: just that escape is fixed.
+        let v = repair_json(r#"{"command": "printf 'a\nb' && echo \(ok"}"#).unwrap();
+        assert_eq!(v["command"].as_str().unwrap(), "printf 'a\nb' && echo \\(ok");
+    }
+
+    #[test]
+    fn salvages_rejected_generations() {
+        let harmony = "<|channel|>commentary to=functions.shell <|constrain|>json<|message|>{\"command\":\"echo a\nb\"}";
+        let (n, a) = crate::llm::salvage_call(harmony, "shell", repair_json).unwrap();
+        assert_eq!((n.as_str(), a["command"].as_str().unwrap()), ("shell", "echo a\nb"));
+        let wrapped = r#"{"name": "read_obs", "arguments": "{\"id\": \"c003\"}"}"#;
+        let (n, a) = crate::llm::salvage_call(wrapped, "shell", repair_json).unwrap();
+        assert_eq!((n.as_str(), a["id"].as_str().unwrap()), ("read_obs", "c003"));
+        assert!(crate::llm::salvage_call("no json here", "shell", repair_json).is_none());
     }
 
     #[test]

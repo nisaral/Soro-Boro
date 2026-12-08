@@ -34,6 +34,9 @@ pub struct Reply {
 #[derive(Debug, Clone)]
 pub struct BadToolCall {
     pub message: String,
+    /// The raw call the provider rejected (Groq `failed_generation`), when it returns one: lets the
+    /// harness repair and run it instead of asking the model again.
+    pub failed_generation: Option<String>,
 }
 
 impl std::fmt::Display for BadToolCall {
@@ -58,7 +61,28 @@ pub fn bad_tool_call(code: u16, body: &str) -> Option<BadToolCall> {
         || lower.contains("tool call validation failed")
         || lower.contains("failed to parse tool call")
         || lower.contains("invalid tool call");
-    hit.then(|| BadToolCall { message: msg.chars().take(500).collect() })
+    let failed_generation = err.get("failed_generation").and_then(Value::as_str).map(str::to_string);
+    hit.then(|| BadToolCall { message: msg.chars().take(500).collect(), failed_generation })
+}
+
+/// Recover (tool name, arguments) from a rejected raw generation. Handles a JSON object with
+/// name/arguments, OpenAI-style function wrappers, harmony-style `to=functions.NAME ... {args}`,
+/// and bare argument objects (then `default_tool` is used). Arguments are repaired with `repair`.
+pub fn salvage_call(raw: &str, default_tool: &str, repair: impl Fn(&str) -> Option<Value>) -> Option<(String, Value)> {
+    let name_hint = raw.split("functions.").nth(1).map(|r| r.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>())
+        .filter(|n| !n.is_empty());
+    let v = repair(raw)?;
+    // {"name": "...", "arguments": {...} | "..."} or {"function": {...}}
+    let obj = v.get("function").cloned().unwrap_or(v.clone());
+    if let Some(name) = obj.get("name").and_then(Value::as_str) {
+        let args = match obj.get("arguments").or_else(|| obj.get("parameters")) {
+            Some(Value::String(s)) => repair(s)?,
+            Some(a @ Value::Object(_)) => a.clone(),
+            _ => serde_json::json!({}),
+        };
+        return Some((name.to_string(), args));
+    }
+    Some((name_hint.unwrap_or_else(|| default_tool.to_string()), v))
 }
 
 /// Proactive rate pacing (`[run.mechanisms] rate_pacing`): remember the provider's remaining-token
