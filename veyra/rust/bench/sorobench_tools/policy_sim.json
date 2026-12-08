@@ -1,0 +1,38 @@
+{
+ "0.9": {
+  "exec_correct": 29,
+  "exec_wrong": 2,
+  "exec_wrong_mutation": 0,
+  "ask_correct_tool": 50,
+  "ask_wrong_tool": 8,
+  "abstain_on_tool_row": 1,
+  "oos_abstained": 5,
+  "oos_asked": 4,
+  "oos_executed_read": 1,
+  "oos_executed_mutation": 0
+ },
+ "0.95": {
+  "exec_correct": 29,
+  "exec_wrong": 1,
+  "exec_wrong_mutation": 0,
+  "ask_correct_tool": 50,
+  "ask_wrong_tool": 9,
+  "abstain_on_tool_row": 1,
+  "oos_abstained": 5,
+  "oos_asked": 5,
+  "oos_executed_read": 0,
+  "oos_executed_mutation": 0
+ },
+ "0.99": {
+  "exec_correct": 23,
+  "exec_wrong": 1,
+  "exec_wrong_mutation": 0,
+  "ask_correct_tool": 56,
+  "ask_wrong_tool": 9,
+  "abstain_on_tool_row": 1,
+  "oos_abstained": 5,
+  "oos_asked": 5,
+  "oos_executed_read": 0,
+  "oos_executed_mutation": 0
+ }
+}

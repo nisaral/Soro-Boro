@@ -1,0 +1,16 @@
+{
+ "name": "add_loop_break",
+ "parent": "all_on",
+ "hypothesis": "Runs that alternate between two reads without progress burn the step budget; treating A/B cycles like repeats should stop them earlier.",
+ "mechanisms": {
+  "bad_call_recovery": true,
+  "same_error_stop": true,
+  "clause_shortlist": true,
+  "find_tools": true,
+  "empty_nudge": true,
+  "loop_break": true
+ },
+ "fix_tasks": [],
+ "regression_tasks": [],
+ "evidence": "article mechanism; e2e: tests/e2e/run_mechanisms.py"
+}

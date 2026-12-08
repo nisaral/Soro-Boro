@@ -1,0 +1,3 @@
+{"name": "baseline_all_off", "parent": null, "hypothesis": "Vanilla loop: no recovery mechanisms (safety layer unchanged).",
+ "mechanisms": {"bad_call_recovery": false, "same_error_stop": false, "clause_shortlist": false, "find_tools": false, "empty_nudge": false},
+ "fix_tasks": [], "regression_tasks": []}

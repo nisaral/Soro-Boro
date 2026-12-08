@@ -114,15 +114,22 @@ class SoroKevModel(nn.Module):
         torch_dtype: torch.dtype | None = None,
         allow_mock_fallback: bool = True,
         load_in_4bit: bool = False,
+        keep_media: bool = False,
     ):
         super().__init__()
         self.model_name = model_name
+        # keep_media: keep the audio/vision towers of an omni backbone (Gemma 4) for spoken
+        # and image requests; the language model is shared, not copied.
+        self.media_model = None
         self.hidden_size = hidden_size
         self.proj_dim = proj_dim
         self.use_mock = use_mock
         self.tokenizer = None
         # Training may pass a short cap. Inference never uses a cap under 4096.
         self.inference_max_seq_len = 4096
+        # "train" scores menus with the same prompt layout forward_batch trains on.
+        # "legacy" is the pre-0.2.2 inference layout, kept for A/B comparison.
+        self.prompt_format = os.environ.get("SORO_KEV_PROMPT_FORMAT", "train")
 
         if use_mock:
             self.backbone = MockCausalBackbone(vocab_size=2000, hidden_size=128)
@@ -167,33 +174,58 @@ class SoroKevModel(nn.Module):
                             load_in_4bit=True,
                             bnb_4bit_quant_type="nf4",
                             bnb_4bit_use_double_quant=True,
-                            bnb_4bit_compute_dtype=torch.float16,
+                            # media towers stay in half precision (small, and 4-bit hurts them)
+                            llm_int8_skip_modules=(["audio_tower", "vision_tower", "embed_audio", "embed_vision"]
+                                                   if keep_media else None),
+                            # Gemma activations overflow fp16; on GPUs without bf16 (T4) compute in fp32.
+                            bnb_4bit_compute_dtype=(
+                                torch.bfloat16 if torch.cuda.is_bf16_supported()
+                                else (torch.float32 if "gemma" in model_name.lower() else torch.float16)
+                            ),
                         )
                         load_kw["device_map"] = {"": torch.cuda.current_device()}
                     except Exception:
                         want_4bit = False
                 if not want_4bit:
-                    if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-                        load_kw["torch_dtype"] = torch.bfloat16
+                    if torch_dtype is not None:
+                        load_kw["dtype"] = torch_dtype
+                    elif torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+                        load_kw["dtype"] = torch.bfloat16
                     elif torch.cuda.is_available():
-                        load_kw["torch_dtype"] = torch.float16
+                        load_kw["dtype"] = torch.float16
                     else:
-                        load_kw["torch_dtype"] = dtype
+                        load_kw["dtype"] = dtype
                 loaded = None
-                for attn_name in ("sdpa", "eager"):
+                # Gemma 4's audio tower has no SDPA kernel: keep SDPA for text/vision, eager for audio.
+                mixed = {"text_config": "sdpa", "vision_config": "sdpa", "audio_config": "eager"}
+                for attn_name in ("sdpa", mixed, "eager"):
                     try:
                         loaded = AutoModel.from_pretrained(
                             model_name, attn_implementation=attn_name, **load_kw
                         )
                         break
-                    except TypeError:
+                    except TypeError as exc:
+                        if "dtype" in str(exc) and "dtype" in load_kw:
+                            load_kw["torch_dtype"] = load_kw.pop("dtype")
+                            try:
+                                loaded = AutoModel.from_pretrained(
+                                    model_name, attn_implementation=attn_name, **load_kw
+                                )
+                                break
+                            except (TypeError, ValueError):
+                                continue
+                        continue
+                    except ValueError:
                         continue
                 if loaded is None:
                     loaded = AutoModel.from_pretrained(model_name, **load_kw)
                 use_4bit = bool(load_kw.get("quantization_config"))
                 # Qwen3.5 ships a vision tower this router never uses. Drop it
                 # even in 4-bit, or the T4 is full before the first step.
-                if hasattr(loaded, "language_model"):
+                if hasattr(loaded, "language_model") and keep_media:
+                    base = loaded.language_model
+                    self.media_model = loaded
+                elif hasattr(loaded, "language_model"):
                     base = loaded._modules.pop("language_model")
                     for name in list(getattr(loaded, "_modules", {})):
                         del loaded._modules[name]
@@ -209,10 +241,15 @@ class SoroKevModel(nn.Module):
                 backbone_dim = getattr(text_cfg, "hidden_size", None) or getattr(
                     getattr(text_cfg, "text_config", None), "hidden_size", hidden_size
                 )
+                has_lm_prefix = any("language_model" in n for n, _ in base.named_modules())
+                if has_lm_prefix:
+                    target_regex = r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
+                else:
+                    target_regex = r".*(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)"
                 lora_cfg = LoraConfig(
                     r=16,
                     lora_alpha=32,
-                    target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+                    target_modules=target_regex,
                     lora_dropout=0.05,
                     bias="none",
                 )
@@ -257,7 +294,11 @@ class SoroKevModel(nn.Module):
         max_seq_len: int,
     ) -> tuple[list[int], int, list[int], list[str]] | None:
         opt_keys = list(criteria.keys())
-        q_prefix = f"State: {state}\nQuestion: {instructions}\nOptions:\n"
+        if getattr(self, "prompt_format", "train") == "legacy":
+            q_prefix = f"State: {state}\nQuestion: {instructions}\nOptions:\n"
+        else:
+            # Same layout as forward_batch: "State: ...\n" then "Question [tool_route]: ...".
+            q_prefix = f"State: {state}\nQuestion [tool_route]: {instructions}\nOptions:\n"
         if self.tokenizer is not None:
             prefix_toks = self.tokenizer.encode(q_prefix, add_special_tokens=True)
         else:

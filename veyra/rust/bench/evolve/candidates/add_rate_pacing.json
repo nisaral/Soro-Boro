@@ -1,0 +1,3 @@
+{"name": "add_rate_pacing", "parent": "all_on", "hypothesis": "Add the rate_pacing mechanism on top of the incumbent (one mechanism per candidate).",
+ "mechanisms": {"bad_call_recovery": true, "same_error_stop": true, "clause_shortlist": true, "find_tools": true, "empty_nudge": true, "rate_pacing": true},
+ "fix_tasks": [], "regression_tasks": ["t01_read_count", "t08_declined", "t09_plan_only"]}

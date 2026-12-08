@@ -1,0 +1,116 @@
+{
+ "torch": "2.6.0+cu124",
+ "threads": 14,
+ "cuda": true,
+ "runs": [
+  {
+   "model": "Qwen/Qwen3-0.6B-Base",
+   "device": "cpu",
+   "dtype": "torch.float32",
+   "tokens": 768,
+   "ms": [
+    10645.8,
+    9971.7
+   ],
+   "median_ms": 10645.8,
+   "load_s": 19.0
+  },
+  {
+   "model": "Qwen/Qwen3-0.6B-Base",
+   "device": "cpu",
+   "dtype": "torch.float32",
+   "tokens": 1500,
+   "ms": [
+    35359.7,
+    28576.6
+   ],
+   "median_ms": 35359.7,
+   "load_s": 19.0
+  },
+  {
+   "model": "Qwen/Qwen3-0.6B-Base",
+   "device": "cuda",
+   "dtype": "torch.float16",
+   "tokens": 768,
+   "ms": [
+    348.3,
+    237.4
+   ],
+   "median_ms": 348.3,
+   "load_s": 5.0
+  },
+  {
+   "model": "Qwen/Qwen3-0.6B-Base",
+   "device": "cuda",
+   "dtype": "torch.float16",
+   "tokens": 1500,
+   "ms": [
+    818.4,
+    838.4
+   ],
+   "median_ms": 838.4,
+   "load_s": 5.0
+  },
+  {
+   "model": "Qwen/Qwen3-0.6B-Base",
+   "device": "cuda",
+   "dtype": "torch.float16",
+   "tokens": 3000,
+   "ms": [
+    2603.4,
+    2605.6
+   ],
+   "median_ms": 2605.6,
+   "load_s": 5.0
+  },
+  {
+   "model": "Qwen/Qwen3.5-0.8B-Base",
+   "device": "cpu",
+   "dtype": "torch.float32",
+   "tokens": 768,
+   "ms": [
+    39197.8,
+    34629.1
+   ],
+   "median_ms": 39197.8,
+   "load_s": 17.1
+  },
+  {
+   "model": "Qwen/Qwen3.5-0.8B-Base",
+   "device": "cuda",
+   "dtype": "torch.float16",
+   "tokens": 768,
+   "ms": [
+    661.3,
+    705.1
+   ],
+   "median_ms": 705.1,
+   "load_s": 4.9
+  },
+  {
+   "model": "Qwen/Qwen3.5-0.8B-Base",
+   "device": "cuda",
+   "dtype": "torch.float16",
+   "tokens": 1500,
+   "ms": [
+    802.1,
+    1257.7
+   ],
+   "median_ms": 1257.7,
+   "load_s": 4.9
+  },
+  {
+   "model": "Qwen/Qwen3.5-0.8B-Base",
+   "device": "cuda",
+   "dtype": "torch.float16",
+   "tokens": 3000,
+   "ms": [
+    4183.4,
+    5996.5
+   ],
+   "median_ms": 5996.5,
+   "load_s": 4.9
+  }
+ ],
+ "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU"
+}

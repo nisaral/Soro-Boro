@@ -1,0 +1,26 @@
+{
+ "incumbent": "all_on",
+ "history": [
+  {
+   "ts": 1796721425,
+   "candidate": "baseline_all_off",
+   "verdict": "promoted",
+   "why": "first incumbent",
+   "score": 11.99969671
+  },
+  {
+   "ts": 1796721899,
+   "candidate": "all_on",
+   "verdict": "rejected",
+   "why": "delta +1.00 (need >= 1.0); fixes ['t02_write_summary']; regressions []",
+   "score": 12.99968973
+  },
+  {
+   "ts": 1796721948,
+   "candidate": "all_on",
+   "verdict": "promoted",
+   "why": "tasks +1.00 (need >= 1.0), score +1.0000; fixes ['t02_write_summary']; regressions []; trials 1 (fewer than 3 trials: treat as provisional)",
+   "score": 12.99968973
+  }
+ ]
+}

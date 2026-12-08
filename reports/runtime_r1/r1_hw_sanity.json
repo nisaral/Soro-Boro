@@ -1,0 +1,16 @@
+{
+ "torch": "2.6.0+cu124",
+ "default_threads": 14,
+ "cpu_count": 20,
+ "cpu": {
+  "1": 23.1,
+  "4": 68.6,
+  "6": 92.4,
+  "8": 110.2,
+  "14": 95.8
+ },
+ "cuda_fp32": 3627.2,
+ "cuda_fp16": 16267.9,
+ "power": "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+ "battery": "2"
+}

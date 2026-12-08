@@ -1,0 +1,17 @@
+[package]
+name = "soro-mcp"
+description = "Soro MCP plumbing: stdio upstream clients and the aggregating, guarded proxy server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+embed = ["soro-route/embed"]
+remote = ["soro-route/remote"]
+
+[dependencies]
+soro-core = { path = "../soro-core" }
+soro-route = { path = "../soro-route" }
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

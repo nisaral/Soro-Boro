@@ -1,0 +1,16 @@
+{
+ "name": "add_deliverable_landing",
+ "parent": "all_on",
+ "hypothesis": "Runs that write the right content under a different name, or only in the final answer, fail file-state checks; landing it at the exact requested path through the normal gate should fix them (the article's largest single gain).",
+ "mechanisms": {
+  "bad_call_recovery": true,
+  "same_error_stop": true,
+  "clause_shortlist": true,
+  "find_tools": true,
+  "empty_nudge": true,
+  "deliverable_landing": true
+ },
+ "fix_tasks": [],
+ "regression_tasks": [],
+ "evidence": "article mechanism; e2e: tests/e2e/run_mechanisms.py"
+}

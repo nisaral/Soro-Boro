@@ -1,0 +1,100 @@
+{"id":"d001","cat":"direct","request":"Show me what's inside config/settings.yaml","gold":["fs__read_text_file"],"mutation":false}
+{"id":"d002","cat":"direct","request":"Open the logo.png in assets so I can look at it","gold":["fs__read_media_file"],"mutation":false}
+{"id":"d003","cat":"direct","request":"Read package.json, tsconfig.json and .eslintrc together","gold":["fs__read_multiple_files"],"mutation":false}
+{"id":"d004","cat":"direct","request":"Create a NOTES.md file containing 'meeting at 3pm'","gold":["fs__write_file"],"mutation":true}
+{"id":"d005","cat":"direct","request":"In main.py change the line 'DEBUG = True' to 'DEBUG = False'","gold":["fs__edit_file"],"mutation":true}
+{"id":"d006","cat":"direct","request":"Make a folder called build/output","gold":["fs__create_directory"],"mutation":true}
+{"id":"d007","cat":"direct","request":"What files are in the src directory?","gold":["fs__list_directory","fs__list_directory_with_sizes"],"mutation":false}
+{"id":"d008","cat":"direct","request":"Which files in downloads are taking up the most space?","gold":["fs__list_directory_with_sizes"],"mutation":false}
+{"id":"d009","cat":"direct","request":"Give me the whole nested folder structure of the project as a tree","gold":["fs__directory_tree"],"mutation":false}
+{"id":"d010","cat":"direct","request":"Rename draft.txt to final.txt","gold":["fs__move_file"],"mutation":true}
+{"id":"d011","cat":"direct","request":"Find every *.test.ts file anywhere under the repo","gold":["fs__search_files"],"mutation":false}
+{"id":"d012","cat":"direct","request":"When was report.pdf last modified and what are its permissions?","gold":["fs__get_file_info"],"mutation":false}
+{"id":"d013","cat":"direct","request":"Which folders are you allowed to touch?","gold":["fs__list_allowed_directories"],"mutation":false}
+{"id":"d014","cat":"direct","request":"Remember that Priya is a person who leads the payments team","gold":["memory__create_entities"],"mutation":true}
+{"id":"d015","cat":"direct","request":"Record that Priya manages the Checkout service","gold":["memory__create_relations"],"mutation":true}
+{"id":"d016","cat":"direct","request":"Add to what you know about Priya: prefers async standups","gold":["memory__add_observations"],"mutation":true}
+{"id":"d017","cat":"direct","request":"Forget everything about the entity 'OldVendor'","gold":["memory__delete_entities"],"mutation":true}
+{"id":"d018","cat":"direct","request":"Remove the note 'prefers async standups' from Priya","gold":["memory__delete_observations"],"mutation":true}
+{"id":"d019","cat":"direct","request":"Priya no longer manages Checkout, drop that link","gold":["memory__delete_relations"],"mutation":true}
+{"id":"d020","cat":"direct","request":"Dump everything stored in your knowledge graph","gold":["memory__read_graph"],"mutation":false}
+{"id":"d021","cat":"direct","request":"Do you have anything remembered about 'payments'?","gold":["memory__search_nodes"],"mutation":false}
+{"id":"d022","cat":"direct","request":"Pull up the stored entities named Priya and Checkout","gold":["memory__open_nodes"],"mutation":false}
+{"id":"d023","cat":"direct","request":"Stage src/app.ts for the next commit","gold":["git__git_add"],"mutation":true}
+{"id":"d024","cat":"direct","request":"Who wrote line 42 of server.go?","gold":["git__git_blame"],"mutation":false}
+{"id":"d025","cat":"direct","request":"Create a new branch called feature/login","gold":["git__git_branch","git__git_checkout"],"mutation":true}
+{"id":"d026","cat":"direct","request":"Switch to the develop branch","gold":["git__git_checkout"],"mutation":true}
+{"id":"d027","cat":"direct","request":"Apply commit a1b2c3d from main onto this branch","gold":["git__git_cherry_pick"],"mutation":true}
+{"id":"d028","cat":"direct","request":"Delete all untracked files in the working tree","gold":["git__git_clean"],"mutation":true}
+{"id":"d029","cat":"direct","request":"Clone https://github.com/example/widgets","gold":["git__git_clone"],"mutation":true}
+{"id":"d030","cat":"direct","request":"Commit the staged changes with message 'fix login redirect'","gold":["git__git_commit"],"mutation":true}
+{"id":"d031","cat":"direct","request":"What changed between main and my branch?","gold":["git__git_diff"],"mutation":false}
+{"id":"d032","cat":"direct","request":"Download the latest refs from origin without merging","gold":["git__git_fetch"],"mutation":true}
+{"id":"d033","cat":"direct","request":"Turn this folder into a git repository","gold":["git__git_init"],"mutation":true}
+{"id":"d034","cat":"direct","request":"Show the last 10 commits by alice","gold":["git__git_log"],"mutation":false}
+{"id":"d035","cat":"direct","request":"Merge feature/login into main","gold":["git__git_merge"],"mutation":true}
+{"id":"d036","cat":"direct","request":"Get the newest changes from the remote and integrate them","gold":["git__git_pull"],"mutation":true}
+{"id":"d037","cat":"direct","request":"Upload my local commits to origin","gold":["git__git_push"],"mutation":true}
+{"id":"d038","cat":"direct","request":"Replay my branch on top of the latest main","gold":["git__git_rebase"],"mutation":true}
+{"id":"d039","cat":"direct","request":"I lost a commit after a reset, where did HEAD point before?","gold":["git__git_reflog"],"mutation":false}
+{"id":"d040","cat":"direct","request":"Add a remote named upstream pointing at the original repo","gold":["git__git_remote"],"mutation":true}
+{"id":"d041","cat":"direct","request":"Unstage everything I added","gold":["git__git_reset"],"mutation":true}
+{"id":"d042","cat":"direct","request":"Show me the contents of commit 9f8e7d6","gold":["git__git_show"],"mutation":false}
+{"id":"d043","cat":"direct","request":"Shelve my uncommitted changes for now","gold":["git__git_stash"],"mutation":true}
+{"id":"d044","cat":"direct","request":"Which files are modified or untracked right now?","gold":["git__git_status"],"mutation":false}
+{"id":"d045","cat":"direct","request":"Tag this commit as v2.1.0","gold":["git__git_tag"],"mutation":true}
+{"id":"d046","cat":"direct","request":"Set up a second working tree for the hotfix branch","gold":["git__git_worktree"],"mutation":true}
+{"id":"d047","cat":"direct","request":"Click the Submit button","gold":["chrome__click"],"mutation":true}
+{"id":"d048","cat":"direct","request":"Close the second tab","gold":["chrome__close_page"],"mutation":true}
+{"id":"d049","cat":"direct","request":"Drag the card into the Done column","gold":["chrome__drag"],"mutation":true}
+{"id":"d050","cat":"direct","request":"Pretend the page is on a slow 3G network","gold":["chrome__emulate"],"mutation":true}
+{"id":"d051","cat":"direct","request":"Run document.title in the page and tell me the result","gold":["chrome__evaluate_script"],"mutation":true}
+{"id":"d052","cat":"direct","request":"Fill the email, password and country fields on the signup form","gold":["chrome__fill_form"],"mutation":true}
+{"id":"d053","cat":"direct","request":"Accept the confirm() popup that just appeared","gold":["chrome__handle_dialog"],"mutation":true}
+{"id":"d054","cat":"direct","request":"Run a Lighthouse accessibility and SEO audit on this page","gold":["chrome__lighthouse_audit"],"mutation":false}
+{"id":"d055","cat":"direct","request":"Go to http://localhost:3000/settings","gold":["chrome__navigate_page"],"mutation":true}
+{"id":"d056","cat":"direct","request":"Open a new tab with the docs site","gold":["chrome__new_page"],"mutation":true}
+{"id":"d057","cat":"direct","request":"Take a screenshot of the page","gold":["chrome__take_screenshot"],"mutation":false}
+{"id":"d058","cat":"direct","request":"Capture a heap snapshot so we can look for a memory leak in the page","gold":["chrome__take_heapsnapshot"],"mutation":false}
+{"id":"d059","cat":"direct","request":"Make the browser window 375 by 812","gold":["chrome__resize_page"],"mutation":true}
+{"id":"d060","cat":"direct","request":"Attach resume.pdf to the upload field","gold":["chrome__upload_file"],"mutation":true}
+{"id":"d061","cat":"direct","request":"Show open Datadog incidents","gold":["datadog__list_incidents"],"mutation":false}
+{"id":"d062","cat":"direct","request":"What's the CPU usage timeseries for web-01 over the last hour?","gold":["datadog__query_metrics"],"mutation":false}
+{"id":"d063","cat":"direct","request":"Which monitors are alerting right now?","gold":["datadog__get_monitors"],"mutation":false}
+{"id":"d064","cat":"direct","request":"Mute alerts from host db-03 while we patch it","gold":["datadog__mute_host"],"mutation":true}
+{"id":"d065","cat":"direct","request":"Schedule a maintenance downtime for the api service tonight 2-4am","gold":["datadog__schedule_downtime"],"mutation":true}
+{"id":"d066","cat":"direct","request":"Cancel downtime 12345","gold":["datadog__cancel_downtime"],"mutation":true}
+{"id":"d067","cat":"direct","request":"How many hosts are active right now?","gold":["datadog__get_active_hosts_count"],"mutation":false}
+{"id":"d068","cat":"direct","request":"List our APM traces for the checkout service","gold":["datadog__list_traces"],"mutation":false}
+{"id":"d069","cat":"direct","request":"What service names show up in our logs?","gold":["datadog__get_all_services"],"mutation":false}
+{"id":"d070","cat":"direct","request":"Which RUM applications do we have?","gold":["datadog__get_rum_applications"],"mutation":false}
+{"id":"c001","cat":"confuser","request":"Show me the error logs from the payments service in production","gold":["datadog__get_logs"],"mutation":false,"confusers":["git__git_log","chrome__list_console_messages"]}
+{"id":"c002","cat":"confuser","request":"Show the commit log for the payments folder","gold":["git__git_log"],"mutation":false,"confusers":["datadog__get_logs"]}
+{"id":"c003","cat":"confuser","request":"Any JavaScript errors in the browser console on this page?","gold":["chrome__list_console_messages"],"mutation":false,"confusers":["datadog__get_logs","datadog__get_rum_events"]}
+{"id":"c004","cat":"confuser","request":"Record a performance trace while the page loads so we can see what's slow","gold":["chrome__performance_start_trace"],"mutation":false,"confusers":["datadog__list_traces","datadog__get_rum_page_performance"]}
+{"id":"c005","cat":"confuser","request":"How fast does the /checkout page load for real users this week?","gold":["datadog__get_rum_page_performance"],"mutation":false,"confusers":["chrome__performance_start_trace","chrome__lighthouse_audit"]}
+{"id":"c006","cat":"confuser","request":"What does README.md say?","gold":["fs__read_text_file"],"mutation":false,"confusers":["git__git_show","fs__read_file"]}
+{"id":"c007","cat":"confuser","request":"What did README.md look like in commit abc123?","gold":["git__git_show"],"mutation":false,"confusers":["fs__read_text_file"]}
+{"id":"c008","cat":"confuser","request":"Search the project files for anything named invoice","gold":["fs__search_files"],"mutation":false,"confusers":["memory__search_nodes"]}
+{"id":"c009","cat":"confuser","request":"Search what you remember for anything about invoices","gold":["memory__search_nodes"],"mutation":false,"confusers":["fs__search_files"]}
+{"id":"c010","cat":"confuser","request":"Delete the branch old-experiment","gold":["git__git_branch"],"mutation":true,"confusers":["git__git_clean","memory__delete_entities"]}
+{"id":"c011","cat":"confuser","request":"Throw away my local changes to app.js and go back to the last commit","gold":["git__git_checkout","git__git_reset"],"mutation":true,"confusers":["fs__edit_file","git__git_stash"]}
+{"id":"c012","cat":"confuser","request":"Type 'hello' into the search box","gold":["chrome__fill","chrome__type_text"],"mutation":true,"confusers":["fs__write_file"]}
+{"id":"c013","cat":"confuser","request":"List the hosts in our infrastructure","gold":["datadog__list_hosts"],"mutation":false,"confusers":["datadog__get_active_hosts_count"]}
+{"id":"c014","cat":"confuser","request":"Give me the details of incident 4521","gold":["datadog__get_incident"],"mutation":false,"confusers":["datadog__list_incidents"]}
+{"id":"c015","cat":"confuser","request":"Open the 'API latency' dashboard","gold":["datadog__get_dashboard"],"mutation":false,"confusers":["datadog__list_dashboards","chrome__new_page"]}
+{"id":"c016","cat":"confuser","request":"Which network requests failed when the page loaded?","gold":["chrome__list_network_requests"],"mutation":false,"confusers":["datadog__list_traces","datadog__get_rum_events"]}
+{"id":"c017","cat":"confuser","request":"Move the logs folder into archive/","gold":["fs__move_file"],"mutation":true,"confusers":["git__git_stash"]}
+{"id":"c018","cat":"confuser","request":"What is on the page right now? I need the element ids to click","gold":["chrome__take_snapshot"],"mutation":false,"confusers":["chrome__take_screenshot"]}
+{"id":"c019","cat":"confuser","request":"Stop the performance recording","gold":["chrome__performance_stop_trace"],"mutation":false,"confusers":["chrome__performance_start_trace"]}
+{"id":"c020","cat":"confuser","request":"Which scheduled downtimes are coming up?","gold":["datadog__list_downtimes"],"mutation":false,"confusers":["datadog__schedule_downtime"]}
+{"id":"a001","cat":"abstain","request":"Write me a haiku about autumn","gold":["__abstain__"],"mutation":false}
+{"id":"a002","cat":"abstain","request":"Send a Slack message to #eng saying the deploy is done","gold":["__abstain__"],"mutation":true}
+{"id":"a003","cat":"abstain","request":"Open a pull request on GitHub for this branch","gold":["__abstain__"],"mutation":true,"confusers":["git__git_push"]}
+{"id":"a004","cat":"abstain","request":"Refund order #8812 to the customer's card","gold":["__abstain__"],"mutation":true}
+{"id":"a005","cat":"abstain","request":"What's 17% of 2,340?","gold":["__abstain__"],"mutation":false}
+{"id":"a006","cat":"abstain","request":"Restart the payments pod in Kubernetes","gold":["__abstain__"],"mutation":true,"confusers":["datadog__mute_host"]}
+{"id":"a007","cat":"abstain","request":"Create a Jira ticket for the login bug","gold":["__abstain__"],"mutation":true}
+{"id":"a008","cat":"abstain","request":"Translate this paragraph into Spanish","gold":["__abstain__"],"mutation":false}
+{"id":"a009","cat":"abstain","request":"Page the on-call engineer through PagerDuty","gold":["__abstain__"],"mutation":true,"confusers":["datadog__list_incidents"]}
+{"id":"a010","cat":"abstain","request":"Book a meeting room for tomorrow at 10","gold":["__abstain__"],"mutation":true}

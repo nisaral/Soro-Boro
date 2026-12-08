@@ -1,0 +1,3 @@
+{"name": "add_deliverable_check", "parent": "all_on", "hypothesis": "Add the deliverable_check mechanism on top of the incumbent (one mechanism per candidate).",
+ "mechanisms": {"bad_call_recovery": true, "same_error_stop": true, "clause_shortlist": true, "find_tools": true, "empty_nudge": true, "deliverable_check": true},
+ "fix_tasks": [], "regression_tasks": ["t01_read_count", "t08_declined", "t09_plan_only"]}

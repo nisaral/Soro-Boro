@@ -1,0 +1,30 @@
+[package]
+name = "soro-cli"
+description = "soro: a guarded, pinned MCP proxy for coding agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "soro"
+path = "src/main.rs"
+
+[features]
+# Default build: MiniLM shortlist + remote engines. `--no-default-features` = zero-ML guard/lock/audit binary.
+default = ["embed", "remote", "agent"]
+# `soro run` agent harness
+agent = ["dep:soro-run"]
+embed = ["soro-mcp/embed", "soro-route/embed", "soro-run?/embed"]
+remote = ["soro-mcp/remote", "soro-route/remote"]
+
+[dependencies]
+soro-route = { path = "../soro-route" }
+soro-run = { path = "../soro-run", optional = true }
+soro-core = { path = "../soro-core" }
+soro-mcp = { path = "../soro-mcp" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tokio.workspace = true
+clap.workspace = true
