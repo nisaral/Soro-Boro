@@ -7,7 +7,7 @@
 //! Restoring writes back every file whose content differs and deletes files that did not exist.
 //! Directories in [`crate::obs::SKIP_DIRS`] are neither saved nor touched.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -29,6 +29,12 @@ pub struct Checkpoint {
     /// True when the workspace was in a known-good state (e.g. the last command succeeded).
     pub clean: bool,
     pub files: BTreeMap<String, String>,
+    /// Directories that existed (so restore keeps them even when empty).
+    #[serde(default)]
+    pub dirs: BTreeSet<String>,
+    /// Unix permission bits per file (executable scripts must stay executable after a restore).
+    #[serde(default)]
+    pub modes: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -54,9 +60,16 @@ impl CheckpointStore {
         Ok(Self { root: root.into(), dir, checkpoints: Vec::new(), cache: HashMap::new() })
     }
 
-    pub fn take(&mut self, label: &str, wal_seq: Option<u64>, msg_index: usize, clean: bool) -> Result<u32> {
+    fn manifest(&mut self) -> Result<(BTreeMap<String, String>, BTreeMap<String, u32>)> {
         let mut files = BTreeMap::new();
+        #[allow(unused_mut)] // only filled on unix
+        let mut modes = BTreeMap::new();
         for (rel, meta) in walk(&self.root) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                modes.insert(rel.clone(), meta.permissions().mode());
+            }
             let mt = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
             if meta.len() > MAX_FILE_BYTES {
                 files.insert(rel, format!("big:{}:{mt}", meta.len()));
@@ -77,8 +90,14 @@ impl CheckpointStore {
             };
             files.insert(rel, hash);
         }
-        let id = self.checkpoints.len() as u32 + 1;
-        let cp = Checkpoint { id, label: label.to_string(), wal_seq, msg_index, clean, files };
+        Ok((files, modes))
+    }
+
+    pub fn take(&mut self, label: &str, wal_seq: Option<u64>, msg_index: usize, clean: bool) -> Result<u32> {
+        let (files, modes) = self.manifest()?;
+        let dirs = walk_dirs(&self.root);
+        let id = self.checkpoints.last().map(|c| c.id).unwrap_or(0) + 1;
+        let cp = Checkpoint { id, label: label.to_string(), wal_seq, msg_index, clean, files, dirs, modes };
         std::fs::write(self.dir.join(format!("{id}.json")), serde_json::to_vec(&cp)?)?;
         self.checkpoints.push(cp);
         Ok(id)
@@ -94,6 +113,17 @@ impl CheckpointStore {
 
     pub fn last_clean(&self) -> Option<&Checkpoint> {
         self.checkpoints.iter().rev().find(|c| c.clean)
+    }
+
+    /// True if the workspace's files differ from checkpoint `id` (a rollback would change something).
+    pub fn differs(&mut self, id: u32) -> Result<bool> {
+        let Some(files) = self.get(id).map(|c| c.files.clone()) else { bail!("no checkpoint {id}") };
+        Ok(self.manifest()?.0 != files)
+    }
+
+    /// Forget checkpoints taken after `id` (their branch of the conversation was pruned).
+    pub fn discard_after(&mut self, id: u32) {
+        self.checkpoints.retain(|c| c.id <= id);
     }
 
     pub fn len(&self) -> usize {
@@ -130,19 +160,48 @@ impl CheckpointStore {
                 self.cache.remove(rel);
                 rep.restored.push(rel.clone());
             }
+            #[cfg(unix)]
+            if let Some(mode) = cp.modes.get(rel) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(*mode));
+            }
         }
-        remove_empty_dirs(&self.root);
+        for d in &cp.dirs {
+            let _ = std::fs::create_dir_all(self.root.join(d));
+        }
+        remove_empty_dirs(&self.root, &self.root, &cp.dirs);
         Ok(rep)
     }
 }
 
-fn remove_empty_dirs(dir: &Path) -> bool {
+/// Every directory under `root` (relative), skipping the same directories as `walk`.
+fn walk_dirs(root: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !crate::obs::SKIP_DIRS.contains(&name.as_str()) {
+                if let Ok(rel) = e.path().strip_prefix(root) {
+                    out.insert(rel.to_string_lossy().replace('\\', "/"));
+                }
+                stack.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+/// Remove directories that are empty and did not exist at the checkpoint. Returns true if `dir` is empty.
+fn remove_empty_dirs(root: &Path, dir: &Path, keep: &BTreeSet<String>) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else { return false };
     let mut empty = true;
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !crate::obs::SKIP_DIRS.contains(&name.as_str()) {
-            if remove_empty_dirs(&e.path()) {
+            let rel = e.path().strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            if remove_empty_dirs(root, &e.path(), keep) && !keep.contains(&rel) {
                 let _ = std::fs::remove_dir(e.path());
             } else {
                 empty = false;
@@ -185,7 +244,49 @@ mod tests {
         assert!(ws.join("Makefile").exists() && !ws.join("tmp").exists());
         assert_eq!(std::fs::read_to_string(ws.join(".git/HEAD")).unwrap(), "changed", "skipped dirs are untouched");
         assert!(rep.deleted.contains(&"tmp/deep/junk.o".to_string()));
+        assert!(!st.differs(id).unwrap(), "after restore the workspace matches the checkpoint");
         assert_eq!(rep.restored.len(), 2);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn keeps_preexisting_empty_dirs_and_discards_later_checkpoints() {
+        let base = std::env::temp_dir().join(format!("soro-ckpt2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        std::fs::create_dir_all(ws.join("empty_keep")).unwrap();
+        std::fs::write(ws.join("a.txt"), "a").unwrap();
+        let mut st = CheckpointStore::new(&ws, base.join("state")).unwrap();
+        let first = st.take("start", None, 2, true).unwrap();
+        std::fs::create_dir_all(ws.join("new_empty")).unwrap();
+        std::fs::remove_dir(ws.join("empty_keep")).unwrap();
+        std::fs::write(ws.join("a.txt"), "b").unwrap();
+        assert!(st.differs(first).unwrap());
+        let later = st.take("later", None, 9, true).unwrap();
+        st.restore(first).unwrap();
+        assert!(ws.join("empty_keep").is_dir(), "pre-existing empty dir restored");
+        assert!(!ws.join("new_empty").exists(), "new empty dir removed");
+        st.discard_after(first);
+        assert!(st.get(later).is_none() && st.last_clean().unwrap().id == first);
+        assert_eq!(st.take("next", None, 3, true).unwrap(), first + 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_keeps_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("soro-ckpt3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("run.sh"), "#!/bin/sh").unwrap();
+        std::fs::set_permissions(ws.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut st = CheckpointStore::new(&ws, base.join("state")).unwrap();
+        let id = st.take("s", None, 2, true).unwrap();
+        std::fs::remove_file(ws.join("run.sh")).unwrap();
+        st.restore(id).unwrap();
+        assert_eq!(std::fs::metadata(ws.join("run.sh")).unwrap().permissions().mode() & 0o777, 0o755);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

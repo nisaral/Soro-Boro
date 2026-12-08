@@ -95,7 +95,6 @@ const READ_ONLY: &[&str] = &[
     "sort", "uniq", "less", "more", "du", "df", "ps", "id", "whoami", "type", "echo", "printf", "true", "date", "hexdump", "xxd", "od",
     "nl", "cut", "tr", "basename", "dirname", "realpath", "readlink", "md5sum", "sha256sum", "cmp", "jq", "test", "[",
 ];
-const CHECK_HINTS: &[&str] = &["pytest", "make", "cargo test", "cargo build", "npm test", "npm run build", "go test", "go build", "ctest", "tox", "unittest", "gcc", "g++", "javac", "mvn", "gradle", "tsc"];
 
 /// Heuristic: can this command change the workspace? Used for checkpoints and approval; the
 /// filesystem delta after the command is the ground truth for progress.
@@ -117,9 +116,22 @@ pub fn is_mutating(cmd: &str) -> bool {
     })
 }
 
-pub fn is_check(cmd: &str) -> bool {
-    let c = cmd.to_ascii_lowercase();
-    CHECK_HINTS.iter().any(|h| c.contains(h)) || c.contains("test")
+/// Is this a check (test run / build) whose result says whether the work is correct? Only the
+/// command itself counts, not file names in it: `cat test_x.py` is not a check.
+pub fn is_check(cmd: &str, contract_cmds: &[String]) -> bool {
+    let c = cmd.trim().to_ascii_lowercase();
+    if contract_cmds.iter().any(|k| c.contains(&k.to_ascii_lowercase())) {
+        return true;
+    }
+    c.split(|ch| ch == '|' || ch == ';' || ch == '&').map(str::trim).any(|seg| {
+        let mut w = seg.split_whitespace();
+        let (a, b) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+        ["pytest", "make", "ctest", "tox", "tsc", "gcc", "g++", "clang", "javac", "mvn", "gradle", "rspec", "jest", "vitest", "unittest"].contains(&a)
+            || (["cargo", "go", "npm", "pnpm", "yarn", "dotnet"].contains(&a) && ["test", "build", "check", "run"].contains(&b))
+            || (["python", "python3", "node", "bash", "sh", "ruby"].contains(&a)
+                && (b.contains("test") || b == "-m" && seg.contains("pytest") || seg.contains("unittest")))
+            || a.starts_with("./") && a.contains("test")
+    })
 }
 
 /// Run one command with a timeout; stdout then stderr, combined. Returns (exit code or None if killed, output, duration).
@@ -313,6 +325,7 @@ impl<'a> TerminalRun<'a> {
         // Clean = no file has changed since the start or since the last passing check.
         let mut dirty = false;
         let mut stuck_warned = false;
+        let mut empty_nudged = false;
         let deny = term.freeze_deny.clone();
         let mut call_n = 0u32;
 
@@ -336,7 +349,18 @@ impl<'a> TerminalRun<'a> {
                 messages.push(m);
             }
 
-            let reply = match chat(&cfg, &messages, &tool_defs()).await {
+            // Keep the request small: older tool outputs are cut (the full text stays in the log and obs store).
+            let n = messages.len();
+            let ctx: Vec<Value> = messages.iter().enumerate().map(|(i, m)| {
+                if m["role"] == "tool" && i + 10 < n {
+                    let mut m = m.clone();
+                    m["content"] = cut(m["content"].as_str().unwrap_or_default(), 600).into();
+                    m
+                } else {
+                    m.clone()
+                }
+            }).collect();
+            let reply = match chat(&cfg, &ctx, &tool_defs()).await {
                 Ok(r) => r,
                 Err(e) => break Outcome::Error { detail: format!("model call failed: {e:#}") },
             };
@@ -352,6 +376,16 @@ impl<'a> TerminalRun<'a> {
             }
             log.ev("msg", json!({"message": am}));
             messages.push(am);
+
+            // An empty turn is not a finish: ask once to continue.
+            if reply.tool_calls.is_empty() && reply.content.trim().is_empty() && !empty_nudged {
+                empty_nudged = true;
+                log.ev("empty_reply", json!({"step": rep.steps}));
+                let m = json!({"role": "user", "content": "Your last reply was empty. Continue: run the next command, or give your final summary."});
+                log.ev("msg", json!({"message": m}));
+                messages.push(m);
+                continue 'run;
+            }
 
             // ---- finish attempt: the verification gate
             if reply.tool_calls.is_empty() {
@@ -442,10 +476,11 @@ impl<'a> TerminalRun<'a> {
                                     let _ = obs_store.save(&cid, &out);
                                 }
                                 let stuck = np.observe(exit, !delta.is_empty(), mutating);
-                                if is_check(&cmd) {
+                                let check = is_check(&cmd, &contract.commands);
+                                if check {
                                     check_fails = if exit == Some(0) { 0 } else { check_fails + 1 };
                                 }
-                                if is_check(&cmd) && exit == Some(0) {
+                                if check && exit == Some(0) {
                                     dirty = false;
                                 } else if !delta.is_empty() {
                                     dirty = true;
@@ -469,11 +504,26 @@ impl<'a> TerminalRun<'a> {
             }
 
             if rollback_now {
-                let target = ckpts.last_clean().map(|c| (c.id, c.msg_index, c.label.clone()));
-                match target {
-                    Some((ck, msg_index, label)) if rollbacks < term.max_rollbacks && msg_index > 1 && msg_index <= messages.len() => {
+                // Roll back only to a clean checkpoint that differs from the workspace now: if nothing
+                // changed since, a rollback would only throw away what the model has read.
+                let target = ckpts.last_clean().map(|c| (c.id, c.msg_index, c.label.clone()))
+                    .filter(|(ck, _, _)| ckpts.differs(*ck).unwrap_or(false));
+                let restored = match &target {
+                    Some((ck, msg_index, _)) if rollbacks < term.max_rollbacks && *msg_index > 1 && *msg_index <= messages.len() => {
+                        match ckpts.restore(*ck) {
+                            Ok(r) => Some(r),
+                            Err(e) => {
+                                log.ev("rollback_failed", json!({"checkpoint": ck, "error": format!("{e:#}")}));
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                match (target, restored) {
+                    (Some((ck, msg_index, label)), Some(restored)) => {
                         rollbacks += 1;
-                        let restored = ckpts.restore(ck)?;
+                        ckpts.discard_after(ck);
                         let failed: Vec<String> = attempts.iter().filter(|a| a.msg_index >= msg_index)
                             .map(|a| format!("`{}` -> exit {}{}", cut(&a.command, 120), a.exit.map(|c| c.to_string()).unwrap_or("timeout".into()),
                                              if a.anchor.is_empty() { String::new() } else { format!(": {}", a.anchor) }))
@@ -565,18 +615,19 @@ async fn verify_gate(
             failures.push(format!("`{c}` exits {} : {}", code.map(|c| c.to_string()).unwrap_or("timeout".into()), anchor_line(&out)));
         }
     }
-    // 3. Required literal output: in check output, the answer, or a changed file.
+    // 3. Required literal output: in check output or a changed file. If not seen there, only an
+    //    explicit PASS from the independent verifier (which can run the program) clears it.
+    let mut unseen_outputs = Vec::new();
     for lit in &contract.outputs {
         let in_files = changed.created.iter().chain(changed.modified.iter())
             .any(|p| std::fs::read_to_string(workdir.join(p)).map(|t| t.contains(lit.as_str())).unwrap_or(false));
-        let mut found = in_files || answer.contains(lit.as_str()) || check_output.contains(lit.as_str());
-        if !found {
-            // Try running a likely entry point is task-specific; ask the verifier instead of guessing.
-            found = term.verify_llm;
+        if !(in_files || check_output.contains(lit.as_str())) {
+            unseen_outputs.push(lit.clone());
         }
-        if !found {
-            failures.push(format!("required output {lit:?} not found"));
-        }
+    }
+    if !term.verify_llm {
+        failures.extend(unseen_outputs.iter().map(|l| format!("required output {l:?} not seen in any check output or changed file")));
+        unseen_outputs.clear();
     }
     // 4. Citations (document tasks): every quotation verbatim in the corpus.
     if let Some(c) = corpus {
@@ -642,12 +693,18 @@ async fn verify_gate(
         }
         let v = verdict.unwrap_or_default();
         log.ev("verifier", json!({"verdict": cut(&v, 500)}));
-        let line = v.lines().rev().find(|l| l.contains("VERDICT")).unwrap_or("").to_string();
-        if line.to_ascii_uppercase().contains("FAIL") {
+        let line = v.lines().rev().find(|l| l.to_ascii_uppercase().contains("VERDICT")).unwrap_or("").to_string();
+        let up = line.to_ascii_uppercase();
+        if up.contains("FAIL") {
             failures.push(format!("independent verifier: {}", line.split_once("FAIL").map(|x| x.1.trim_start_matches([':', ' '])).unwrap_or(&line)));
-        } else if !line.to_ascii_uppercase().contains("PASS") {
+        } else if !up.contains("PASS") {
             log.ev("verifier_inconclusive", json!({}));
+            // No verdict: whatever only the verifier could confirm stays unconfirmed.
+            failures.extend(unseen_outputs.iter().map(|l| format!("required output {l:?} could not be confirmed")));
         }
+    } else if !failures.is_empty() {
+        // The verifier did not run (Rust checks already failed); unseen outputs are reported too.
+        failures.extend(unseen_outputs.iter().map(|l| format!("required output {l:?} not seen yet")));
     }
     failures
 }
@@ -664,7 +721,11 @@ mod tests {
         for m in ["make", "pytest -q", "echo hi > f", "sed -i s/a/b/ x", "rm f", "find . -delete", "python fix.py", "git commit -am x", "cat a | tee b"] {
             assert!(is_mutating(m), "{m}");
         }
-        assert!(is_check("pytest -q") && is_check("make test") && !is_check("ls"));
+        let none: Vec<String> = vec![];
+        assert!(is_check("pytest -q", &none) && is_check("make test", &none) && is_check("python test_calc.py", &none));
+        assert!(is_check("cd app && npm test", &none) && is_check("python -m pytest -x", &none));
+        assert!(!is_check("ls", &none) && !is_check("cat test_calc.py", &none) && !is_check("grep test x", &none));
+        assert!(is_check("./run_checks.sh", &["./run_checks.sh".to_string()]));
     }
 
     #[test]

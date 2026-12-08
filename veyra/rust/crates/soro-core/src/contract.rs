@@ -47,7 +47,17 @@ pub fn extract(task: &str) -> Contract {
         while let Some(i) = lower[from..].find(verb) {
             let start = from + i + verb.len();
             let window: String = task[start..].chars().take(80).collect();
+            // "remove the file called x", "do not create x": not a required file.
+            // Only the same clause counts: "delete a.txt, then write b.txt" still requires b.txt.
+            let clause = lower[..from + i].rsplit([',', ';', '.', '\n']).next().unwrap_or("");
+            let before: String = clause.chars().rev().take(40).collect::<String>().chars().rev().collect();
+            let negated = ["remove", "delete", "rm ", "unlink", "do not", "don't", "never", "without", "instead of"]
+                .iter()
+                .any(|n| before.contains(n));
             for tok in window.split_whitespace().take(10) {
+                if negated {
+                    break;
+                }
                 if looks_like_path(tok) {
                     let p = clean_path(tok);
                     if !c.files.contains(&p) {
@@ -140,5 +150,7 @@ mod tests {
         assert!(d.citations_required);
         assert!(extract("How many lines are in data.csv? Answer with a number.").files.is_empty());
         assert!(extract("Version 1.2.3 of the lib").files.is_empty());
+        assert!(extract("Remove the file called tmp.log and do not create cache.db.").files.is_empty());
+        assert_eq!(extract("Delete old.txt, then write the summary to out/summary.md.").files, vec!["out/summary.md"]);
     }
 }

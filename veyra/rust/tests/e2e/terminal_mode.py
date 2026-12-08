@@ -80,6 +80,17 @@ class Model(BaseHTTPRequestHandler):
                 msg["tool_calls"] = [sh("echo 'garbage(' > calc.py", 20)]
             else:
                 msg["tool_calls"] = [sh("python test_calc.py", 20 + n)]
+        elif "NOEDIT" in task:
+            # Runs the failing check again and again without changing anything.
+            if any("changed nothing or kept failing" in u for u in users):
+                msg["content"] = "The test fails and I could not fix it."
+            else:
+                msg["tool_calls"] = [sh("python test_calc.py", 80 + n)]
+        elif "EMPTY" in task:
+            if not any("reply was empty" in u for u in users):
+                msg["content"] = ""
+            else:
+                msg["content"] = "Nothing to change."
         elif "THRASH" in task:
             msg["tool_calls"] = [sh(f"python missing_{n}.py", 40 + n)]
         elif "FREEZE" in task:
@@ -192,7 +203,8 @@ check(pm and "garbage(" in pm[0] and "different approach" in pm[0], "post-mortem
 # C. different commands, no effect -> no-progress -> rollbacks -> warning -> stuck
 d, ws = workspace("stuck_threshold = 3\nmax_rollbacks = 1\nverify_llm = false", max_steps=30)
 r = run(d, "THRASH try things", "--yes-for", "shell")
-check(r["outcome"]["status"] == "stuck" and len(ev(r, "rollback")) == 1 and ev(r, "stuck_warning"),
+# (nothing changed on disk, so there is nothing to roll back: warn, then stop)
+check(r["outcome"]["status"] == "stuck" and not ev(r, "rollback") and ev(r, "stuck_warning"),
       f"no-progress by exit code + fs delta despite different commands ({r['outcome']['status']}, {r['steps']} steps)")
 
 # D. phase controller: EXECUTE then FREEZE, risky command refused
@@ -209,6 +221,17 @@ r = run(d, "CITE Write memo.md that quotes the termination clause verbatim.", "-
 f = json.dumps(r["verifications"][0]["failures"]) if r["verifications"] else ""
 check("quotation not found verbatim" in f and "ninety (90) days" in f, "fabricated quote rejected, nearest real clause shown")
 check(r["verifications"][-1]["passed"] and GOOD_QUOTE in (ws / "memo.md").read_text(), "verbatim quote passes the gate")
+
+# G. failing check repeated with no edits: no pointless rollback (nothing to restore), a warning instead
+d, ws = workspace("check_fail_limit = 3\nverify = false")
+r = run(d, "NOEDIT check things", "--yes-for", "shell")
+check(not ev(r, "rollback") and ev(r, "stuck_warning") and r["outcome"]["status"] == "done",
+      f"no rollback when the workspace is unchanged since the clean checkpoint ({len(ev(r, 'rollback'))} rollbacks)")
+
+# H. empty reply is not a finish
+d, ws = workspace("verify = false")
+r = run(d, "EMPTY reply")
+check(ev(r, "empty_reply") and r["outcome"]["answer"] == "Nothing to change.", "empty reply nudged once, not accepted as the answer")
 
 # F. approval: without --yes-for, a mutating command is declined; reads still run
 d, ws = workspace("verify = false")
