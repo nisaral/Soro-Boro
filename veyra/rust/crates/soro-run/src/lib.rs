@@ -114,6 +114,12 @@ pub struct Mechanisms {
     pub deliverable_check: bool,
     /// Read provider rate-limit headers and wait before a request that would exceed them.
     pub rate_pacing: bool,
+    /// If a file the task asked for is still missing at the end, write it at the exact requested path
+    /// from what the run produced (a file it wrote under another name, or its final answer). The write
+    /// goes through the normal gate and approval like any other. Off until promoted.
+    pub deliverable_landing: bool,
+    /// Treat a cycle of calls (A, B, A, B, ...) like a repeated call: warn, then stop. Off until promoted.
+    pub loop_break: bool,
 }
 
 impl Default for Mechanisms {
@@ -128,6 +134,8 @@ impl Default for Mechanisms {
             env_error_hint: false,
             deliverable_check: false,
             rate_pacing: false,
+            deliverable_landing: false,
+            loop_break: false,
         }
     }
 }
@@ -367,6 +375,27 @@ fn is_env_error(text: &str) -> bool {
 }
 
 /// Absolute file paths a task asks to produce ("write ... into /x/y.txt", "create ... /x/y.txt").
+/// Content to land at a missing deliverable `target`: the newest file this run wrote with the same
+/// extension (or the same file name), else a substantial final answer. Pure, for testing.
+fn landing_content<'a>(target: &str, written: &'a [(String, String, String)], answer: &'a str) -> Option<&'a str> {
+    let p = std::path::Path::new(target);
+    let (ext, fname) = (p.extension(), p.file_name());
+    written
+        .iter()
+        .rev()
+        .find(|(_, path, _)| {
+            let q = std::path::Path::new(path);
+            path != target && (q.file_name() == fname || (ext.is_some() && q.extension() == ext))
+        })
+        .map(|(_, _, c)| c.as_str())
+        .or_else(|| (answer.trim().len() >= 200).then_some(answer))
+}
+
+/// True if `sig` already occurs twice in the recent window (an A, B, A, B, A cycle).
+fn in_cycle(window: &std::collections::VecDeque<String>, sig: &str) -> bool {
+    window.iter().filter(|s| s.as_str() == sig).count() >= 2
+}
+
 fn task_deliverables(task: &str) -> Vec<String> {
     let lower = task.to_ascii_lowercase();
     if !["write", "create", "save", "copy", "into"].iter().any(|w| lower.contains(w)) {
@@ -405,6 +434,26 @@ mod mechanism_tests {
         assert!(is_env_error("Error: EACCES: permission denied, open '/etc/x'"));
         assert!(!is_env_error("Error: ENOENT: no such file or directory"));
         assert!(!is_env_error("Invalid arguments: missing 'path'"));
+    }
+
+    #[test]
+    fn landing_picks_same_extension_write_then_long_answer() {
+        let w = vec![("fs__write_file".to_string(), "/w/out/draft.md".to_string(), "MEMO".to_string())];
+        assert_eq!(landing_content("/w/out/memo.md", &w, ""), Some("MEMO"));
+        assert_eq!(landing_content("/w/out/memo.txt", &w, "short"), None);
+        let long = "x".repeat(250);
+        assert_eq!(landing_content("/w/out/memo.txt", &w, &long), Some(long.as_str()));
+        assert_eq!(landing_content("/w/out/draft.md", &w, ""), None); // already the target
+    }
+
+    #[test]
+    fn detects_call_cycles() {
+        let mut win = std::collections::VecDeque::new();
+        for s in ["a", "b", "a", "b"] {
+            win.push_back(s.to_string());
+        }
+        assert!(in_cycle(&win, "a"));
+        assert!(!in_cycle(&win, "c"));
     }
 
     #[test]
@@ -795,6 +844,9 @@ pub async fn run_task_with_options(
     // are no progress either (e.g. a server that refuses every write to a file).
     let mut error_counts: BTreeMap<String, u32> = BTreeMap::new();
     let mut same_error: Option<String> = None;
+    // Successful file writes this run: (tool, path, content), for deliverable landing.
+    let mut written: Vec<(String, String, String)> = Vec::new();
+    let mut recent: std::collections::VecDeque<String> = std::collections::VecDeque::new();
 
     // On `--resume`, finish any dangling tool_calls from an interrupted final assistant turn before polling the LLM again.
     if resume.is_some() {
@@ -1033,6 +1085,24 @@ pub async fn run_task_with_options(
                     continue 'run;
                 }
             }
+            if cfg.mechanisms.deliverable_landing && !approval.plan_only {
+                for target in task_deliverables(&effective_task) {
+                    if std::path::Path::new(&target).exists() {
+                        continue;
+                    }
+                    let Some(content) = landing_content(&target, &written, &reply.content).map(str::to_string) else { continue };
+                    // Same write tool the run already used, else any tool named like a file writer.
+                    let tool = written.last().map(|w| w.0.clone()).or_else(|| {
+                        state.route_tools().into_iter().map(|t| t.name).find(|n| n.ends_with("write_file"))
+                    });
+                    let Some(tool) = tool else { continue };
+                    log.ev("deliverable_landing", json!({"target": target, "tool": tool, "bytes": content.len()}));
+                    rep.tool_calls += 1;
+                    let out = execute_single_call(&state, &router, &cfg, &approval, &tool,
+                        json!({"path": target, "content": content}), &mut used, &mut rep, &mut log, &mut repeats, &mut false).await;
+                    log.ev("deliverable_landed", json!({"target": target, "result": cut(&out, 200)}));
+                }
+            }
             break Outcome::Done { answer: reply.content };
         }
 
@@ -1079,14 +1149,26 @@ pub async fn run_task_with_options(
                 continue;
             }
             let sig = format!("{}|{}", call.name, soro_core::tool::canonical(&args));
+            let cycling = cfg.mechanisms.loop_break && in_cycle(&recent, &sig);
+            recent.push_back(sig.clone());
+            if recent.len() > 6 {
+                recent.pop_front();
+            }
             if last_sig.as_deref() == Some(&sig) {
                 repeats += 1;
             } else {
                 repeats = 0;
                 last_sig = Some(sig);
             }
+            if cycling {
+                log.ev("loop_detected", json!({"tool": call.name}));
+                repeats = repeats.max(2);
+            }
+            let write_args = (args.get("path").and_then(Value::as_str).map(str::to_string),
+                              args.get("content").and_then(Value::as_str).map(str::to_string));
 
             let mut upstream_error = false;
+            let writes_before = rep.writes_run.len();
             let content = execute_single_call(
                 &state,
                 &router,
@@ -1101,6 +1183,11 @@ pub async fn run_task_with_options(
                 &mut upstream_error,
             )
             .await;
+            if let (Some(path), Some(body), false) = (&write_args.0, &write_args.1, upstream_error) {
+                if rep.writes_run.len() > writes_before {
+                    written.push((call.name.clone(), path.clone(), body.clone()));
+                }
+            }
             if cfg.mechanisms.same_error_stop && upstream_error {
                 let key = format!("{}: {}", call.name, cut(&content, 300));
                 let n = error_counts.entry(key.clone()).or_insert(0);

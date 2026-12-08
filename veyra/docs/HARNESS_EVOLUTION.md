@@ -37,3 +37,21 @@ Result: 63.4% → 80.1% pooled on held-out tasks. The gains came mostly from det
 
 ## Cost note
 Their eval cost was $120–160 per 100-task run (with an LLM judge). Ours uses state checks, not a judge, and runs on free-tier Groq. The binding constraint is the 8k tokens/minute limit per model, not money.
+
+## Status (2026-12-08, evening)
+
+Built from the article, offline-tested:
+- **Mechanisms** (default off until evaluated): `deliverable_landing`, the article's largest single gain, and `loop_break` for A/B call cycles. Candidate files exist for both.
+- **Scaffold:**
+  - the article's blended score with criterion-level rows;
+  - trials with more than 20% infra failures are dropped from scoring;
+  - `digest` (history and failing logs for the proposer);
+  - `touched` (held-out leak check on transcripts);
+  - `loop` (headless Claude Code proposer, auto-resume, persistent counter);
+  - `--bench real|lab`.
+- **LAB adapter** (`bench/lab/`): workspace MCP server, runner plus per-criterion judge, split maker. The e2e test is `tests/e2e/lab_adapter.py`.
+
+Not yet done:
+- No real LAB numbers: this needs the harvey-labs data (to be cloned), an agent model with enough quota, and a judge key.
+- The causal-replay validation from the article is not implemented. Our checks are file-state checks, so a re-run is the replay.
+- Harvey has no public LAB leaderboard yet. Terminal-Bench 2 is the public harness leaderboard used by the Meta-Harness paper. It needs Docker, a shell tool for the agent, and a Harbor adapter.

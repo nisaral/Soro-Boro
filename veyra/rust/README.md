@@ -52,6 +52,8 @@ The model stays frozen while the harness improves one mechanism at a time:
 - `[run.mechanisms]` turns individual harness behaviours on or off. The safety layer is not a mechanism and can't be switched.
 - `bench/evolve/meta_harness.py` evaluates each candidate on 16 dev tasks over N trials, promotes it only for at least one task gained, and vetoes any unconfirmed write. The 6 held-out tasks are never used for decisions.
 - `bench/evolve/SKILL.md` holds the instructions for a Claude Code session acting as the proposer. Results are in `bench/evolve/LOG.md`.
+- `meta_harness.py loop` runs the proposer headless (Claude Code), with a held-out leak check and a persistent iteration counter.
+- `bench/lab/` runs `soro run` on Harvey's Legal Agent Benchmark (LAB), the benchmark used in the article. It provides a document-workspace MCP server and an LLM judge that grades each rubric criterion, and `--bench lab` makes it usable by the evolution loop.
 
 ## Status (2026-12-08)
 

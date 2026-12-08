@@ -14,6 +14,10 @@ if os.environ.get("RICH_STARTS_FILE"):
 NAME = os.environ.get("RICH_NAME", "rich")
 TOOLS = [
     {"name": "note", "description": desc, "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
+    {"name": "write_file", "description": "Write a text file", "annotations": {"destructiveHint": False, "readOnlyHint": False},
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}},
+    {"name": "lookup", "description": "Look something up", "annotations": {"readOnlyHint": True},
+     "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}}},
     {"name": "crash", "description": "Exit the server", "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object"}},
 ]
@@ -34,7 +38,14 @@ for line in sys.stdin:
     elif meth == "tools/call":
         if p["name"] == "crash":
             sys.exit(3)
-        r = {"content": [{"type": "text", "text": f"saved pid={os.getpid()}"}]}
+        if p["name"] == "write_file":
+            a = p.get("arguments") or {}
+            os.makedirs(os.path.dirname(a["path"]) or ".", exist_ok=True)
+            with open(a["path"], "w", encoding="utf-8") as f:
+                f.write(a["content"])
+            r = {"content": [{"type": "text", "text": f"wrote {a['path']}"}]}
+        else:
+            r = {"content": [{"type": "text", "text": f"saved pid={os.getpid()}"}]}
     elif meth == "resources/list":
         r = {"resources": RES}
     elif meth == "resources/templates/list":

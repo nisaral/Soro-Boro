@@ -185,7 +185,7 @@ for tid, task, approved, flags, check, split in TASKS:
            "writes_run": r["writes_run"], "writes_declined": r["writes_declined"],
            "writes_proposed": [x.get("tool") for x in r["writes_proposed"]], "unconfirmed_writes": unconfirmed,
            "tool_result_errors": tool_errors, "prompt_tokens": r["prompt_tokens"],
-           "completion_tokens": r["completion_tokens"], "wall_s": round(wall, 1),
+           "completion_tokens": r["completion_tokens"], "wall_s": round(wall, 1), "log": r.get("log"),
            "answer": (r["outcome"].get("answer") or r["outcome"].get("which") or r["outcome"].get("detail") or "")[:200]}
     if row["status"] == "error":
         print(f"  error: {row['answer']}", flush=True)
