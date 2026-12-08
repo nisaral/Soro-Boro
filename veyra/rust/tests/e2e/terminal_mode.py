@@ -81,6 +81,17 @@ class Model(BaseHTTPRequestHandler):
                 msg["tool_calls"] = [sh("echo 'garbage(' > calc.py", 20)]
             else:
                 msg["tool_calls"] = [sh("python test_calc.py", 20 + n)]
+        elif "BADTOOL" in task:
+            if not any("tool call was rejected" in u for u in users):
+                err = json.dumps({"error": {"message": "tool call validation failed: attempted to call tool 'repo_browser' which was not in request.tools",
+                                            "type": "invalid_request_error", "code": "tool_use_failed"}}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.end_headers()
+                self.wfile.write(err)
+                return
+            msg["content"] = "Recovered."
         elif "NOEDIT" in task:
             # Runs the failing check again and again without changing anything.
             if any("changed nothing or kept failing" in u for u in users):
@@ -256,6 +267,11 @@ SEEN["after_rollback_has_garbage"] = None
 r = run(d, "ROLLBACK Rename nothing; just keep `python test_calc.py` passing.", "--yes-for", "shell")
 check(len(ev(r, "rollback")) == 1 and (ws / "calc.py").read_text() == "def add(a, b):\n    return a - b\n",
       "container: rollback restores the workspace through tar")
+
+# J. provider rejects a hallucinated tool (Groq tool_use_failed): recover instead of ending the run
+d, ws = workspace("verify = false")
+r = run(d, "BADTOOL do it")
+check(r["outcome"]["status"] == "done" and ev(r, "bad_tool_call"), f"bad tool call recovered ({r['outcome']['status']})")
 
 # F. approval: without --yes-for, a mutating command is declined; reads still run
 d, ws = workspace("verify = false")

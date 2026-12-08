@@ -7,13 +7,14 @@ Binary data (checkpoint archives) moves through upload_file/download_file, not e
 
   harbor run --dataset terminal-bench@2.0 -n 4 \
       -a integrations.harbor.soro_harbor_agent:SoroAgent -m <model> \
-      --ak soro_bin=/abs/path/soro --ak base_url=https://api.example.com/v1 --ak api_key_env=MY_KEY
+      --ak soro_bin=/abs/path/soro --ak endpoint=https://api.example.com/v1 --ak api_key_env=MY_KEY
 
-Agent kwargs (--ak key=value): soro_bin (default "soro" on PATH), base_url, api_key_env, model (else
+Agent kwargs (--ak key=value): soro_bin (default "soro" on PATH), endpoint (the model's OpenAI-compatible
+URL; `base_url` is reserved by Harbor), api_key_env, model (else
 -m), max_steps (80), max_wall_s (1800), max_tokens (3000000), cmd_timeout_s (180), verify_llm (true),
 extra_toml (raw TOML appended to the generated soro.toml).
 """
-import asyncio, json, os, pathlib, shlex, struct, sys, tempfile, uuid
+import asyncio, base64, json, os, pathlib, shlex, struct, sys, tempfile, uuid
 
 try:
     from harbor.agents.base import BaseAgent  # type: ignore
@@ -74,14 +75,26 @@ class ExecBridge:
                 (tmp / "in").write_bytes(stdin_bytes)
                 await self.env.upload_file(str(tmp / "in"), rin)
                 redirect_in = f"< {rin}"
-            wrapped = f"sh -c {shlex.quote(command)} {redirect_in} > {rout} 2> {rerr}; echo \"__SORO_RC=$?\""
+            # One round trip: run, then return stdout/stderr base64-encoded (binary-safe) in the same
+            # exec and clean up. Images without base64 fall back to download_file.
+            wrapped = (
+                f"sh -c {shlex.quote(command)} {redirect_in} > {rout} 2> {rerr}; rc=$?; "
+                f"if command -v base64 >/dev/null 2>&1; then echo __SORO_B64; base64 {rout} | tr -d '\\n'; echo; "
+                f"base64 {rerr} | tr -d '\\n'; echo; rm -f {rin} {rout} {rerr}; fi; echo \"__SORO_RC=$rc\""
+            )
             try:
                 res = await self.env.exec(wrapped, timeout_sec=timeout)
             except Exception as e:  # timeout or environment error
                 await self._cleanup(rin, rout, rerr)
                 return None, b"", f"soro: command failed in the environment: {e!r}".encode()
-            rc_line = [l for l in (res.stdout or "").splitlines() if l.startswith("__SORO_RC=")]
+            lines = (res.stdout or "").splitlines()
+            rc_line = [l for l in lines if l.startswith("__SORO_RC=")]
             code = int(rc_line[-1].split("=", 1)[1]) if rc_line else (res.return_code or 1)
+            if "__SORO_B64" in lines:
+                i = len(lines) - 1 - lines[::-1].index("__SORO_B64")
+                out = base64.b64decode(lines[i + 1]) if i + 1 < len(lines) else b""
+                err = base64.b64decode(lines[i + 2]) if i + 2 < len(lines) else b""
+                return code, out, err
             await self.env.download_file(rout, str(tmp / "out"))
             await self.env.download_file(rerr, str(tmp / "err"))
             out = (tmp / "out").read_bytes() if (tmp / "out").exists() else b""
@@ -137,7 +150,7 @@ container_root = {_toml_str(self.workdir or "/")}
 cmd_timeout_s = {int(k.get("cmd_timeout_s", 180))}
 verify_llm = {str(k.get("verify_llm", "true")).lower()}
 [run.model]
-base_url = {_toml_str(k.get("base_url", "http://127.0.0.1:1234/v1"))}
+base_url = {_toml_str(k.get("endpoint") or k.get("base_url") or "http://127.0.0.1:1234/v1")}
 model = {_toml_str(model)}
 {f"api_key_env = {_toml_str(key_env)}" if key_env else ""}
 timeout_s = 600

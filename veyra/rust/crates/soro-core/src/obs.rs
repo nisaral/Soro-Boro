@@ -252,6 +252,12 @@ impl ObsStore {
         if total > limit {
             out.push(format!("[{} more matching lines; raise start_line or limit]", total - limit));
         }
+        if out.is_empty() {
+            out.push(match grep.filter(|g| !g.is_empty()) {
+                Some(g) => format!("(no lines match {g:?})"),
+                None => "(no lines in that range)".into(),
+            });
+        }
         Ok(format!("{} ({} lines total)\n{}", id, lines.len(), out.join("\n")))
     }
 }

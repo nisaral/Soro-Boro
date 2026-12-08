@@ -112,7 +112,8 @@ pub fn is_mutating(cmd: &str) -> bool {
         let first = w.next().unwrap_or("");
         let second = w.next().unwrap_or("");
         READ_ONLY.contains(&first)
-            || (first == "git" && ["status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "blame"].contains(&second))
+            || (first == "git" && ["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "reflog", "describe", "shortlog", "cat-file", "rev-list", "grep", "remote", "tag"].contains(&second))
+            || (first == "git" && second == "branch" && seg.split_whitespace().skip(2).all(|a| a.starts_with('-') && !["-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "-f"].contains(&a)))
             || (first == "find" && !seg.contains("-delete") && !seg.contains("-exec"))
             || (first == "sed" && second == "-n")
             || (["python", "python3", "node", "ruby", "go", "rustc", "gcc", "java"].contains(&first) && ["--version", "-V", "version"].contains(&second))
@@ -317,6 +318,7 @@ impl<'a> TerminalRun<'a> {
         let mut dirty = false;
         let mut stuck_warned = false;
         let mut empty_nudged = false;
+        let mut bad_calls = 0u32;
         let deny = term.freeze_deny.clone();
         let mut call_n = 0u32;
 
@@ -353,8 +355,23 @@ impl<'a> TerminalRun<'a> {
             }).collect();
             let reply = match chat(&cfg, &ctx, &tool_defs()).await {
                 Ok(r) => r,
-                Err(e) => break Outcome::Error { detail: format!("model call failed: {e:#}") },
+                Err(e) => match e.downcast_ref::<llm::BadToolCall>() {
+                    // The provider rejected the model's tool call (unknown tool, bad JSON): say what is
+                    // valid and let it try again, bounded, instead of ending the run.
+                    Some(bad) if bad_calls < 5 => {
+                        bad_calls += 1;
+                        log.ev("bad_tool_call", json!({"step": rep.steps, "message": bad.message}));
+                        let m = json!({"role": "user", "content": format!(
+                            "Your last tool call was rejected: {}.\nThe only tools are `shell` (arguments: {{\"command\": \"...\"}}) \
+                             and `read_obs` (arguments: {{\"id\": \"...\", \"grep\": \"...\"}}). Use one of them.", bad.message)});
+                        log.ev("msg", json!({"message": m}));
+                        messages.push(m);
+                        continue 'run;
+                    }
+                    _ => break Outcome::Error { detail: format!("model call failed: {e:#}") },
+                },
             };
+            bad_calls = 0;
             rep.prompt_tokens += reply.prompt_tokens;
             rep.completion_tokens += reply.completion_tokens;
             log.ev("usage", json!({"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens, "retries": reply.retries}));

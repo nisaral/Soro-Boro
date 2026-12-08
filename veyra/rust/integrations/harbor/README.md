@@ -19,7 +19,7 @@
 pip install harbor        # or follow Harbor's install docs
 harbor run --dataset terminal-bench@2.0 -n 4 \
     -a integrations.harbor.soro_harbor_agent:SoroAgent -m <model id> \
-    --ak soro_bin=/abs/path/to/soro --ak base_url=https://<openai-compatible>/v1 --ak api_key_env=<ENV VAR NAME>
+    --ak soro_bin=/abs/path/to/soro --ak endpoint=https://<openai-compatible>/v1 --ak api_key_env=<ENV VAR NAME>
 ```
 
 Run it from `veyra/rust` so that `integrations.harbor...` can be imported, or put that directory on `PYTHONPATH`.
@@ -29,7 +29,7 @@ Agent kwargs (`--ak key=value`):
 | key | default | meaning |
 |---|---|---|
 | `soro_bin` | `soro` | path to the soro binary |
-| `base_url` | `http://127.0.0.1:1234/v1` | the model's OpenAI-compatible endpoint |
+| `endpoint` | `http://127.0.0.1:1234/v1` | the model's OpenAI-compatible URL (Harbor reserves `base_url`) |
 | `api_key_env` | none | name of the env var that holds the key (never the key itself) |
 | `model` | the `-m` value | model id sent to the endpoint |
 | `max_steps` / `max_wall_s` / `max_tokens` | 80 / 1800 / 3,000,000 | budgets (phases are driven by these) |
