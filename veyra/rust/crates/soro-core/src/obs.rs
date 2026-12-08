@@ -217,6 +217,26 @@ fn is_anchor(line: &str) -> bool {
         .any(|k| l.contains(k))
 }
 
+/// Fingerprint of a read's output for dedupe: line-number prefixes (`cat -n`, `grep -n`, `nl`) and
+/// trailing spaces removed, so `cat -n f` and `sed -n '1,200p' f` of the same file compare equal.
+pub fn output_fingerprint(output: &str) -> String {
+    let norm: Vec<&str> = output
+        .lines()
+        .map(|l| {
+            let t = l.trim_start();
+            let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+            let rest = &t[digits..];
+            if digits > 0 && (rest.starts_with('\t') || rest.starts_with(':') || rest.starts_with("  ")) {
+                rest[1..].trim_end()
+            } else {
+                l.trim_end()
+            }
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    crate::tool::sha256_hex(norm.join("\n").as_bytes())
+}
+
 /// Stored observations live in `<dir>/<id>.log`.
 pub struct ObsStore {
     dir: PathBuf,
@@ -278,7 +298,7 @@ fn cut(s: &str, n: usize) -> String {
 /// longer output (> `max_lines`) is replaced by a digest pointing at `read_obs`.
 pub fn digest(id: &str, exit: Option<i32>, dur: Duration, delta: &FsDelta, output: &str, max_lines: usize) -> String {
     let exit_s = exit.map(|c| c.to_string()).unwrap_or_else(|| "killed (timeout)".into());
-    let header = format!("[exit {exit_s} | {:.1}s | {}]", dur.as_secs_f64(), delta.summary(8));
+    let header = format!("[{id} | exit {exit_s} | {:.1}s | {}]", dur.as_secs_f64(), delta.summary(8));
     let lines: Vec<&str> = output.lines().collect();
     if lines.len() <= max_lines {
         return format!("{header}\n{}", output.trim_end());
@@ -334,11 +354,21 @@ mod tests {
     #[test]
     fn digest_keeps_short_output_and_compresses_long_output() {
         let short = digest("c1", Some(0), Duration::from_millis(30), &FsDelta::default(), "ok\n", 40);
-        assert!(short.starts_with("[exit 0") && short.ends_with("ok"));
+        assert!(short.starts_with("[c1 | exit 0") && short.ends_with("ok"));
         let long: String = (0..200).map(|i| if i == 120 { "E   AssertionError: 1 != 2\n".to_string() } else { format!("line {i}\n") }).collect();
         let dg = digest("c2", Some(1), Duration::from_secs(2), &FsDelta::default(), &long, 40);
         assert!(dg.contains("200 lines") && dg.contains("121: E   AssertionError") && dg.contains("line 199"));
         assert!(dg.lines().count() < 40);
+    }
+
+    #[test]
+    fn fingerprint_ignores_line_number_prefixes() {
+        let plain = "alpha\nbeta\n";
+        let numbered = "     1\talpha\n     2\tbeta\n";
+        let grep_n = "1:alpha\n2:beta\n";
+        assert_eq!(output_fingerprint(plain), output_fingerprint(numbered));
+        assert_eq!(output_fingerprint(plain), output_fingerprint(grep_n));
+        assert_ne!(output_fingerprint(plain), output_fingerprint("alpha\ngamma\n"));
     }
 
     #[test]

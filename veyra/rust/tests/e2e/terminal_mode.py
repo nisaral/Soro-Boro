@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SORO = sys.argv[1]
 NL = chr(10)
 ok = True
-SEEN = {"after_rollback_has_garbage": None}
+SEEN = {"after_rollback_has_garbage": None, "max_request_chars": 0, "aged_seen": False}
 
 
 def check(c, what):
@@ -81,6 +81,16 @@ class Model(BaseHTTPRequestHandler):
                 msg["tool_calls"] = [sh("echo 'garbage(' > calc.py", 20)]
             else:
                 msg["tool_calls"] = [sh("python test_calc.py", 20 + n)]
+        elif "REREAD" in task:
+            # The fix-git pattern: the same unchanged file read through different commands, plus a
+            # failing grep, interleaved.
+            SEEN["max_request_chars"] = max(SEEN["max_request_chars"], len(json.dumps(msgs)))
+            SEEN["aged_seen"] |= any("aged out" in str(m.get("content")) for m in msgs if m["role"] == "tool")
+            if any("changed nothing or kept failing" in u for u in users):
+                msg["content"] = "Stopping: I keep re-reading the same thing."
+            else:
+                cmds = ["sed -n '1,200p' spam.py", "cat -n spam.py", "grep -n NOPE spam.py", "python spam.py"]
+                msg["tool_calls"] = [sh(cmds[n % 4], 90 + n)]
         elif "BADTOOL" in task:
             if not any("tool call was rejected" in u for u in users):
                 err = json.dumps({"error": {"message": "tool call validation failed: attempted to call tool 'repo_browser' which was not in request.tools",
@@ -267,6 +277,17 @@ SEEN["after_rollback_has_garbage"] = None
 r = run(d, "ROLLBACK Rename nothing; just keep `python test_calc.py` passing.", "--yes-for", "shell")
 check(len(ev(r, "rollback")) == 1 and (ws / "calc.py").read_text() == "def add(a, b):\n    return a - b\n",
       "container: rollback restores the workspace through tar")
+
+# K. read dedupe + observation aging (the fix-git re-read loop)
+d, ws = workspace("verify = false\nstuck_threshold = 4")
+r = run(d, "REREAD look at spam.py")
+dd = ev(r, "read_dedupe")
+check(len(dd) >= 2 and any("cat -n" in x["command"] for x in dd), f"repeated reads of an unchanged file deduped across sed/cat -n/grep ({len(dd)} stubs)")
+check(ev(r, "stuck_warning") and r["outcome"]["status"] == "done" and r["steps"] <= 12,
+      f"dedupe hits count as no progress: warned and finished in {r['steps']} steps")
+check(SEEN["aged_seen"], "older outputs aged out of the request context")
+stub = [e["message"]["content"] for e in ev(r, "msg") if e["message"]["role"] == "tool" and "same output as" in str(e["message"]["content"])]
+check(stub and len(stub[0]) < 400, "dedupe reply is a short stub, not the file again")
 
 # J. provider rejects a hallucinated tool (Groq tool_use_failed): recover instead of ending the run
 d, ws = workspace("verify = false")

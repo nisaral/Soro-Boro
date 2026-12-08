@@ -49,6 +49,11 @@ pub struct TerminalConfig {
     pub cmd_timeout_s: u64,
     /// Output longer than this many lines is stored and replaced by a digest.
     pub obs_lines: usize,
+    /// Tool outputs kept whole in the request; older ones shrink to their one-line header.
+    pub keep_outputs: usize,
+    /// Wait before a request that would exceed the provider's remaining token budget
+    /// (x-ratelimit headers) instead of hitting 429s.
+    pub rate_pacing: bool,
     pub explore_until: f64,
     pub freeze_at: f64,
     pub freeze_deny: Vec<String>,
@@ -78,6 +83,8 @@ impl Default for TerminalConfig {
             shell: vec!["bash".into(), "-c".into()],
             cmd_timeout_s: 120,
             obs_lines: 40,
+            keep_outputs: 3,
+            rate_pacing: true,
             explore_until: 0.2,
             freeze_at: 0.75,
             freeze_deny: DEFAULT_FREEZE_DENY.iter().map(|s| s.to_string()).collect(),
@@ -319,6 +326,11 @@ impl<'a> TerminalRun<'a> {
         let mut stuck_warned = false;
         let mut empty_nudged = false;
         let mut bad_calls = 0u32;
+        // Read dedupe state: (output fingerprint, exit) -> (call id, workspace generation).
+        let mut seen_reads: std::collections::HashMap<(String, Option<i32>), (String, u64)> = Default::default();
+        let mut generation = 0u64;
+        let mut dedupes = 0u32;
+        crate::llm::set_rate_pacing(cfg.mechanisms.rate_pacing || term.rate_pacing);
         let deny = term.freeze_deny.clone();
         let mut call_n = 0u32;
 
@@ -342,12 +354,21 @@ impl<'a> TerminalRun<'a> {
                 messages.push(m);
             }
 
-            // Keep the request small: older tool outputs are cut (the full text stays in the log and obs store).
-            let n = messages.len();
+            // Observation aging: only the most recent tool outputs stay whole; older ones shrink to their
+            // one-line header (call id, exit, files changed). Full text stays in the log and obs store.
+            let tool_idx: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| m["role"] == "tool").map(|(i, _)| i).collect();
+            let keep_from = tool_idx.len().saturating_sub(term.keep_outputs);
+            let aged: std::collections::HashSet<usize> = tool_idx[..keep_from].iter().copied().collect();
             let ctx: Vec<Value> = messages.iter().enumerate().map(|(i, m)| {
-                if m["role"] == "tool" && i + 10 < n {
+                if aged.contains(&i) {
                     let mut m = m.clone();
-                    m["content"] = cut(m["content"].as_str().unwrap_or_default(), 600).into();
+                    let c = m["content"].as_str().unwrap_or_default();
+                    let head = c.lines().next().unwrap_or_default();
+                    m["content"] = if c.lines().count() <= 2 && c.len() <= 300 {
+                        c.to_string().into()
+                    } else {
+                        format!("{} [older output aged out; read_obs(id=...) with the call id to see it]", cut(head, 200)).into()
+                    };
                     m
                 } else {
                     m.clone()
@@ -480,10 +501,20 @@ impl<'a> TerminalRun<'a> {
                                 if !delta.is_empty() {
                                     made_changes = true;
                                 }
-                                if out.lines().count() > term.obs_lines {
-                                    let _ = obs_store.save(&cid, &out);
+                                let _ = obs_store.save(&cid, &out);
+                                if !delta.is_empty() {
+                                    generation += 1;
                                 }
-                                let stuck = np.observe(exit, !delta.is_empty(), mutating);
+                                // Read dedupe: same output as an earlier read, nothing changed since.
+                                let fpr = obs::output_fingerprint(&out);
+                                let dup = (!mutating && !out.trim().is_empty())
+                                    .then(|| seen_reads.get(&(fpr.clone(), exit)).filter(|(_, g)| *g == generation).map(|(c, _)| c.clone()))
+                                    .flatten();
+                                if !mutating && dup.is_none() {
+                                    seen_reads.insert((fpr, exit), (cid.clone(), generation));
+                                }
+                                // A duplicate read is no progress, whatever its exit code.
+                                let stuck = np.observe(if dup.is_some() { Some(1) } else { exit }, !delta.is_empty(), mutating);
                                 let check = is_check(&cmd, &contract.commands);
                                 if check {
                                     check_fails = if exit == Some(0) { 0 } else { check_fails + 1 };
@@ -500,7 +531,15 @@ impl<'a> TerminalRun<'a> {
                                 if stuck || check_fails >= term.check_fail_limit {
                                     rollback_now = true;
                                 }
-                                obs::digest(&cid, exit, dur, &delta, &out, term.obs_lines)
+                                if let Some(prev) = &dup {
+                                    dedupes += 1;
+                                    log.ev("read_dedupe", json!({"id": cid, "same_as": prev, "command": cmd}));
+                                    format!("[{cid} | exit {} | same output as {prev}: nothing in the workspace has changed since, so this \
+                                             tells you nothing new. Use what you already have (read_obs(id=\"{prev}\") if it aged out) \
+                                             and move on to changing something.]", exit.map(|c| c.to_string()).unwrap_or("timeout".into()))
+                                } else {
+                                    obs::digest(&cid, exit, dur, &delta, &out, term.obs_lines)
+                                }
                             }
                         }
                     }
@@ -570,7 +609,7 @@ impl<'a> TerminalRun<'a> {
 
         rep.outcome = outcome;
         log.ev("end", json!({"outcome": rep.outcome, "steps": rep.steps, "tool_calls": rep.tool_calls, "phase": phase.current(),
-                             "rollbacks": rollbacks, "gate_rejections": gate_rejections, "verifications": rep.verifications,
+                             "rollbacks": rollbacks, "gate_rejections": gate_rejections, "read_dedupes": dedupes, "verifications": rep.verifications,
                              "prompt_tokens": rep.prompt_tokens, "completion_tokens": rep.completion_tokens, "wall_s": started.elapsed().as_secs_f64()}));
         Ok(rep)
     }
