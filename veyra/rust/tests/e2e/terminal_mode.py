@@ -125,6 +125,14 @@ class Model(BaseHTTPRequestHandler):
                 msg["tool_calls"] = [sh("python test_calc.py", 102)]
             else:
                 msg["content"] = "Patched."
+        elif "CRASHME" in task:
+            if any("has been resumed" in u for u in users):
+                SEEN["resume_saw_interrupt"] = any("interrupted while this call" in str(m.get("content")) for m in msgs if m["role"] == "tool")
+                msg["content"] = "Resumed and finished."
+            elif n == 0:
+                msg["tool_calls"] = [sh("echo one > a.txt", 110)]
+            else:
+                msg["tool_calls"] = [sh("sleep 30 && echo late > late.txt", 111)]
         elif "NOEDIT" in task:
             # Runs the failing check again and again without changing anything.
             if any("changed nothing or kept failing" in u for u in users):
@@ -328,6 +336,30 @@ for container in (False, True):
     check("does not match" in tools[0] and "Success" in tools[1] and "M calc.py" in tools[1], f"apply_patch ({where}): bad hunk rejected clearly, good patch applied")
     check((ws / "calc.py").read_text() == "def add(a, b):\n    return a + b\n" and r["verifications"][-1]["passed"],
           f"apply_patch ({where}): file patched exactly, gate passed")
+
+# N. crash mid-command, then --resume: the conversation continues; the in-flight call is not re-run
+import time as _time
+d, ws = workspace("verify = false")
+p = subprocess.Popen([SORO, "-c", str(d / "soro.toml"), "run", "--terminal", "CRASHME do two things", "--json", "--yes-for", "shell"],
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+for _ in range(200):
+    if (ws / "a.txt").exists():
+        break
+    _time.sleep(0.1)
+_time.sleep(2.0)                     # the `sleep 30` call is now in flight
+p.kill(); p.wait()
+logs = sorted((d / "runs").glob("run-*.jsonl"))
+rid = logs[-1].stem if logs else None
+r2 = subprocess.run([SORO, "-c", str(d / "soro.toml"), "run", "--terminal", "--resume", rid, "--json", "--yes-for", "shell"],
+                    capture_output=True, text=True, encoding="utf-8", timeout=120, stdin=subprocess.DEVNULL)
+rr = json.loads(r2.stdout) if r2.stdout.strip() else {}
+evs = [json.loads(l) for l in open(logs[-1], encoding="utf-8")] if logs else []
+check(rr.get("outcome", {}).get("status") == "done" and rr.get("resumed_from") == rid, f"--resume continued the crashed run ({rr.get('outcome')})")
+check(SEEN.get("resume_saw_interrupt") and [e for e in evs if e["event"] == "resumed"][0]["interrupted_calls"],
+      "the interrupted call is reported to the model, not re-run")
+check(sum(1 for e in evs if e["event"] == "shell" and "sleep 30" in e["command"]) == 0 and not (ws / "late.txt").exists(),
+      "no second execution of the in-flight command")
+check(len([e for e in evs if e["event"] == "start"]) == 1 and evs[-1]["event"] == "end", "one log, one start, ends cleanly after resume")
 
 # J. provider rejects a hallucinated tool (Groq tool_use_failed): recover instead of ending the run
 d, ws = workspace("verify = false")

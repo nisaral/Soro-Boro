@@ -61,6 +61,19 @@ class Model(BaseHTTPRequestHandler):
                     msg["tool_calls"] = [sh("python3 test_calc.py", 11)]
                 else:
                     msg["content"] = "fixed"
+        elif "SESSION" in task:
+            steps = [("shell", {"command": "mkdir -p /srv/site && cd /srv/site && echo hello-from-server > index.html && export GREETING=hi42"}),
+                     ("shell", {"command": "pwd; echo greeting=$GREETING"}),
+                     ("shell", {"command": "python3 -m http.server 8765 &"}),
+                     ("shell", {"command": "sleep 1; python3 -c 'import urllib.request; print(urllib.request.urlopen(\"http://127.0.0.1:8765/index.html\").read().decode())'"}),
+                     ("tmux", {"keys": "python3", "wait_s": 1.5}),
+                     ("tmux", {"keys": "print(6*7)", "wait_s": 1.0}),
+                     ("tmux", {"key": "C-d", "wait_s": 0.5})]
+            if n < len(steps):
+                name, args = steps[n]
+                msg["tool_calls"] = [{"id": f"s{n}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]
+            else:
+                msg["content"] = "session checks done"
         elif "ROLLBACK" in task:
             if any("soro rollback" in u for u in users):
                 msg["content"] = "reverted"
@@ -138,6 +151,15 @@ try:
     check([v["passed"] for v in r["verifications"]] == [False, True], f"gate blocked then passed ({[v['passed'] for v in r['verifications']]})")
     check(cat("/app/calc.py").strip().endswith("return a + b"), "fix landed in the container; verifier's rm was undone")
     check(any(e["event"] == "checkpoint" for e in r["events"]), "checkpoints taken via tar")
+
+    # persistent session: cd/export carry over, background server keeps running, tmux drives a REPL
+    docker("exec", CTR, "sh", "-c", "apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq tmux >/dev/null 2>&1")
+    d = setup("/app3", "verify = false")
+    r = run(d, "SESSION check the session")
+    outs = [e["message"]["content"] for e in r["events"] if e["event"] == "msg" and e["message"]["role"] == "tool"]
+    check("/srv/site" in outs[1] and "greeting=hi42" in outs[1], "session: cd and export persist to the next command")
+    check("started in background" in outs[2] and "hello-from-server" in outs[3], "session: background server keeps running and answers")
+    check("42" in outs[5] and ">>>" in outs[5], f"tmux: python REPL driven interactively ({outs[5][-120:]!r})")
 
     d = setup("/app2", "check_fail_limit = 3\nverify_llm = false")
     r = run(d, "ROLLBACK keep `python3 test_calc.py` as it was.")

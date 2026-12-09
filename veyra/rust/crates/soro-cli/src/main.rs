@@ -451,9 +451,6 @@ async fn main() -> Result<()> {
                 rcfg.documents.corpus_dir = Some(c);
             }
             if terminal {
-                if resume.is_some() {
-                    bail!("--resume is not supported with --terminal yet");
-                }
                 if let Some(w) = workdir {
                     rcfg.terminal.workdir = Some(w);
                 }
@@ -465,7 +462,7 @@ async fn main() -> Result<()> {
                 let runs_dir = cfg.trace.wal.parent().map(|p| p.join("runs")).unwrap_or_else(|| PathBuf::from(".soro/runs"));
                 let term = rcfg.terminal.clone();
                 let rep = soro_run::terminal::TerminalRun {
-                    cfg: rcfg, term, approval, policy: &cfg.policy, wal_path: cfg.trace.wal.clone(), runs_dir, ephemeral, corpus,
+                    cfg: rcfg, term, approval, policy: &cfg.policy, wal_path: cfg.trace.wal.clone(), runs_dir, ephemeral, corpus, resume,
                 }
                 .run(&task)
                 .await?;
