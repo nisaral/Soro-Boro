@@ -265,7 +265,12 @@ pub fn tmux_script(root: Option<&str>, keys: Option<&str>, key: Option<&str>, en
     if enter && keys.is_some_and(|k| !k.is_empty()) {
         s.push_str("tmux send-keys -t soro Enter; ");
     }
-    s.push_str(&format!("sleep {:.1}; tmux capture-pane -p -J -t soro -S -80", wait_s.clamp(0.0, 120.0)));
+    // The pane is mostly blank rows below the cursor: drop trailing blank lines and keep the last 40
+    // lines of real content, so the screen is never digested into empty "last lines".
+    s.push_str(&format!(
+        "sleep {:.1}; tmux capture-pane -p -J -t soro -S -200 | awk '{{a[NR]=$0}} END{{n=NR; while (n>0 && a[n] ~ /^[[:space:]]*$/) n--; s=n-39; if (s<1) s=1; for (i=s; i<=n; i++) print a[i]}}'",
+        wait_s.clamp(0.0, 120.0)
+    ));
     s
 }
 
@@ -827,6 +832,11 @@ impl<'a> TerminalRun<'a> {
         };
 
         rep.outcome = outcome;
+        // A finished run cannot be resumed: remove its session state (cwd/env files, background logs).
+        if term.session {
+            let (t2, wd2, rm) = (term.clone(), workdir.clone(), format!("rm -rf {}", quote_path(&sess_dir)));
+            let _ = tokio::task::spawn_blocking(move || run_shell(&t2, &wd2, &rm, Duration::from_secs(30))).await;
+        }
         log.ev("end", json!({"outcome": rep.outcome, "steps": rep.steps, "tool_calls": rep.tool_calls, "phase": phase.current(),
                              "rollbacks": rollbacks, "gate_rejections": gate_rejections, "read_dedupes": dedupes, "salvaged_calls": salvaged, "verifications": rep.verifications,
                              "prompt_tokens": rep.prompt_tokens, "completion_tokens": rep.completion_tokens, "wall_s": started.elapsed().as_secs_f64()}));
