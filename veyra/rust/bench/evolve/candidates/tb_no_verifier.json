@@ -1,0 +1,11 @@
+{
+ "name": "tb_no_verifier",
+ "parent": "tb_base",
+ "hypothesis": "The fresh-context verifier costs tokens and time; Rust contract checks alone may be enough on dev tasks.",
+ "mechanisms": {
+  "terminal.verify_llm": false
+ },
+ "fix_tasks": [],
+ "regression_tasks": [],
+ "evidence": "terminal-mode knob; evaluate with --bench tb on bench/tb/splits/dev.txt"
+}

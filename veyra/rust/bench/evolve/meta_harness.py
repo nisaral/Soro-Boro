@@ -27,7 +27,8 @@ import argparse, json, os, pathlib, re, statistics, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent                         # veyra/rust
-BENCHES = {"real": HERE.parent / "soro_run_real" / "run_tasks.py", "lab": HERE.parent / "lab" / "run_lab.py"}
+BENCHES = {"real": HERE.parent / "soro_run_real" / "run_tasks.py", "lab": HERE.parent / "lab" / "run_lab.py",
+           "tb": HERE.parent / "tb" / "run_tb.py"}
 STATE = HERE / "state.json"
 LOOP_STATE = HERE / "loop_state.json"
 PENDING = HERE / "pending_eval.json"
@@ -93,10 +94,10 @@ def touched_held_out(text):
     hits += sorted(set(HELD_OUT_ID.findall(low)))
     if "splits/test" in low.replace("\\", "/"):
         hits.append("splits/test.txt")
-    lab_test = HERE.parent / "lab" / "splits" / "test.txt"
-    if lab_test.exists():
-        ids = [l.strip().lower() for l in lab_test.read_text().splitlines() if l.strip() and not l.startswith("#")]
-        hits += [i for i in ids if i in low]
+    for test in (HERE.parent / "lab" / "splits" / "test.txt", HERE.parent / "tb" / "splits" / "test.txt"):
+        if test.exists():
+            ids = [l.strip().lower() for l in test.read_text().splitlines() if l.strip() and not l.startswith("#")]
+            hits += [i for i in ids if i in low]
     return hits
 
 

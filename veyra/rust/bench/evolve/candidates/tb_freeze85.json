@@ -1,0 +1,11 @@
+{
+ "name": "tb_freeze85",
+ "parent": "tb_base",
+ "hypothesis": "Freezing at 85% of budget instead of 75% gives long tasks more execution time.",
+ "mechanisms": {
+  "terminal.freeze_at": 0.85
+ },
+ "fix_tasks": [],
+ "regression_tasks": [],
+ "evidence": "terminal-mode knob; evaluate with --bench tb on bench/tb/splits/dev.txt"
+}

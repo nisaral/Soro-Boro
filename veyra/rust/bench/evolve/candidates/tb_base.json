@@ -1,0 +1,9 @@
+{
+ "name": "tb_base",
+ "parent": null,
+ "hypothesis": "Terminal mode defaults (session, tmux, gate with verifier, dedupe, aging=3, salvage, apply_patch) as the first TB incumbent.",
+ "mechanisms": {},
+ "fix_tasks": [],
+ "regression_tasks": [],
+ "evidence": "terminal-mode knob; evaluate with --bench tb on bench/tb/splits/dev.txt"
+}

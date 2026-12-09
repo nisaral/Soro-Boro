@@ -1,0 +1,17 @@
+# Terminal-Bench 2.1 head-to-head slice: 4 easy / 7 medium / 4 hard, agent timeout <= 1800 s,
+# memory <= 4G, no GPU, sampled with seed 20261209 (bench/tb/README.md)
+overfull-hbox
+prove-plus-comm
+fix-git
+cobol-modernization
+pytorch-model-recovery
+git-multibranch
+rstan-to-pystan
+sqlite-with-gcov
+regex-log
+large-scale-text-editing
+break-filter-js-from-html
+gpt2-codegolf
+fix-code-vulnerability
+feal-linear-cryptanalysis
+llm-inference-batching-scheduler

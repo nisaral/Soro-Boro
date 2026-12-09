@@ -1,0 +1,16 @@
+# TB 2.1 HELD-OUT split = the head-to-head slice (bench/tb/slice15.txt); never read by the proposer
+break-filter-js-from-html
+cobol-modernization
+feal-linear-cryptanalysis
+fix-code-vulnerability
+fix-git
+git-multibranch
+gpt2-codegolf
+large-scale-text-editing
+llm-inference-batching-scheduler
+overfull-hbox
+prove-plus-comm
+pytorch-model-recovery
+regex-log
+rstan-to-pystan
+sqlite-with-gcov

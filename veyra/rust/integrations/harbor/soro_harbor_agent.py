@@ -12,7 +12,8 @@ Binary data (checkpoint archives) moves through upload_file/download_file, not e
 Agent kwargs (--ak key=value): soro_bin (default "soro" on PATH), endpoint (the model's OpenAI-compatible
 URL; `base_url` is reserved by Harbor), api_key_env, model (else
 -m), max_steps (80), max_wall_s (1800), max_tokens (3000000), cmd_timeout_s (180), verify_llm (true),
-extra_toml (raw TOML appended to the generated soro.toml).
+extra_toml (raw TOML appended to the generated soro.toml), terminal_<key>=<toml value> (sets
+[run.terminal].<key>, e.g. --ak terminal_keep_outputs=5), install_tmux (true).
 """
 import asyncio, base64, json, os, pathlib, shlex, struct, sys, tempfile, uuid
 
@@ -129,6 +130,15 @@ class SoroAgent(BaseAgent):
     async def setup(self, environment) -> None:
         res = await environment.exec("pwd", timeout_sec=60)
         self.workdir = (res.stdout or "/").strip().splitlines()[-1] if res.stdout else "/"
+        # soro's `tmux` tool (interactive programs) needs tmux in the task environment; install it
+        # best-effort the way terminus-2 does. Without it the tool says so and shell still works.
+        if str(self.kw.get("install_tmux", "true")).lower() == "true":
+            await environment.exec(
+                "command -v tmux >/dev/null 2>&1 || (command -v apt-get >/dev/null 2>&1 && "
+                "(apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tmux) || "
+                "(command -v apk >/dev/null 2>&1 && apk add --no-cache tmux) || "
+                "(command -v dnf >/dev/null 2>&1 && dnf install -y -q tmux) || true) >/dev/null 2>&1",
+                timeout_sec=300)
 
     def _toml(self, host_dir, port):
         k = self.kw
@@ -149,6 +159,7 @@ exec_prefix = {json.dumps(prefix)}
 container_root = {_toml_str(self.workdir or "/")}
 cmd_timeout_s = {int(k.get("cmd_timeout_s", 180))}
 verify_llm = {str(k.get("verify_llm", "true")).lower()}
+{"".join(f"{key[len('terminal_'):]} = {val}" + chr(10) for key, val in k.items() if key.startswith("terminal_"))}
 [run.model]
 base_url = {_toml_str(k.get("endpoint") or k.get("base_url") or "http://127.0.0.1:1234/v1")}
 model = {_toml_str(model)}

@@ -1,0 +1,11 @@
+{
+ "name": "tb_keep5",
+ "parent": "tb_base",
+ "hypothesis": "Keeping 5 recent outputs instead of 3 may cut re-reads on multi-file tasks at a modest token cost.",
+ "mechanisms": {
+  "terminal.keep_outputs": 5
+ },
+ "fix_tasks": [],
+ "regression_tasks": [],
+ "evidence": "terminal-mode knob; evaluate with --bench tb on bench/tb/splits/dev.txt"
+}
