@@ -122,6 +122,21 @@ enum Cmd {
         /// Source documents (text) for citation checks (overrides [run.documents].corpus_dir).
         #[arg(long)]
         corpus: Option<PathBuf>,
+        /// Ablation (terminal mode): send every tool output whole, no aging of older outputs.
+        #[arg(long)]
+        no_aging: bool,
+        /// Ablation (terminal mode): no verification gate on finish.
+        #[arg(long)]
+        no_verifier: bool,
+        /// Ablation (terminal mode): no FREEZE & VERIFY phase or deny-list.
+        #[arg(long)]
+        no_freeze: bool,
+        /// Ablation (terminal mode): raw outputs instead of digests (hard cap 30k chars).
+        #[arg(long)]
+        no_digest: bool,
+        /// Ablation (terminal mode): never roll back; only warn, then stop when stuck.
+        #[arg(long)]
+        no_rollback: bool,
     },
     /// Write-ahead log commands.
     Wal {
@@ -441,7 +456,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         #[cfg(feature = "agent")]
-        Cmd::Run { task, yes, yes_for, plan_only, resume, ephemeral, json, terminal, workdir, corpus } => {
+        Cmd::Run { task, yes, yes_for, plan_only, resume, ephemeral, json, terminal, workdir, corpus, no_aging, no_verifier, no_freeze, no_digest, no_rollback } => {
             use std::io::IsTerminal;
             if task.trim().is_empty() && resume.is_none() {
                 bail!("provide a task or `--resume <RUN_ID>`");
@@ -454,6 +469,12 @@ async fn main() -> Result<()> {
                 if let Some(w) = workdir {
                     rcfg.terminal.workdir = Some(w);
                 }
+                let t = &mut rcfg.terminal;
+                t.aging &= !no_aging;
+                t.verify &= !no_verifier;
+                t.freeze &= !no_freeze;
+                t.digest &= !no_digest;
+                t.rollback &= !no_rollback;
                 let corpus = match &rcfg.documents.corpus_dir {
                     Some(d) => Some(soro_run::cite::Corpus::load(d)?),
                     None => None,

@@ -88,7 +88,7 @@ class Model(BaseHTTPRequestHandler):
             # The fix-git pattern: the same unchanged file read through different commands, plus a
             # failing grep, interleaved.
             SEEN["max_request_chars"] = max(SEEN["max_request_chars"], len(json.dumps(msgs)))
-            SEEN["aged_seen"] |= any("aged out" in str(m.get("content")) for m in msgs if m["role"] == "tool")
+            SEEN["aged_seen"] |= any("older output aged out" in str(m.get("content")) for m in msgs if m["role"] == "tool")
             if any("changed nothing or kept failing" in u for u in users):
                 msg["content"] = "Stopping: I keep re-reading the same thing."
             else:
@@ -273,7 +273,7 @@ d, ws = workspace("verify = false", max_steps=8)
 r = run(d, "FREEZE look around", "--yes-for", "shell")
 phases = [e["phase"] for e in ev(r, "phase")]
 check(phases == ["EXECUTE", "FREEZE"], f"phases advance EXECUTE -> FREEZE ({phases})")
-check(ev(r, "freeze_blocked") and (ws / "junk").exists(), "rm -rf refused during FREEZE")
+check(ev(r, "freeze_blocked_cmd") and (ws / "junk").exists(), "rm -rf refused during FREEZE")
 
 # E. document task: fabricated quote blocked with the nearest real passage, then fixed
 lease = ("LEASE AGREEMENT\nSection 9. Termination. " + GOOD_QUOTE + "\nSection 10. Rent is due monthly.")
@@ -370,6 +370,38 @@ check(r["outcome"]["status"] == "done" and ev(r, "bad_tool_call"), f"bad tool ca
 d, ws = workspace("verify = false")
 r = run(d, "APPROVE make a file")
 check(not (ws / "made.txt").exists() and r["writes_declined"] == ["shell"], "mutating shell command needs approval")
+
+# L. ablation switches and intervention events (each heuristic can be turned off on its own)
+d, ws = workspace()
+r = run(d, "BUILDFIX Fix calc.py so that `python test_calc.py` passes.", "--yes-for", "shell")
+check(ev(r, "verifier_rejected_finish") and ev(r, "digest_truncated")[0]["lines"] == 300,
+      "events: verifier_rejected_finish and digest_truncated logged")
+d, ws = workspace()
+r = run(d, "BUILDFIX Fix calc.py so that `python test_calc.py` passes.", "--yes-for", "shell", "--no-verifier")
+check(r["outcome"]["status"] == "done" and not r["verifications"] and not ev(r, "verifier_rejected_finish"),
+      "--no-verifier: premature finish accepted, no gate")
+d, ws = workspace()
+r = run(d, "BUILDFIX Fix calc.py so that `python test_calc.py` passes.", "--yes-for", "shell", "--no-digest")
+first = [e["message"]["content"] for e in ev(r, "msg") if e["message"]["role"] == "tool"][0]
+check(len(first.splitlines()) == 301 and not ev(r, "digest_truncated"), "--no-digest: the 300-line output goes in whole")
+d, ws = workspace("check_fail_limit = 3\nverify_llm = false")
+SEEN["after_rollback_has_garbage"] = None
+r = run(d, "ROLLBACK Rename nothing; just keep `python test_calc.py` passing.", "--yes-for", "shell")
+check(ev(r, "rollback_triggered") and ev(r, "rollback_triggered")[0]["reason"] == "check_failures", "event: rollback_triggered with its reason")
+d, ws = workspace("check_fail_limit = 3\nverify_llm = false", max_steps=12)
+r = run(d, "ROLLBACK Rename nothing; just keep `python test_calc.py` passing.", "--yes-for", "shell", "--no-rollback")
+check(not ev(r, "rollback") and ev(r, "rollback_triggered") and not ev(r, "rollback_triggered")[0]["enabled"]
+      and "garbage(" in (ws / "calc.py").read_text(), "--no-rollback: triggered but nothing restored")
+d, ws = workspace("verify = false", max_steps=8)
+r = run(d, "FREEZE look around", "--yes-for", "shell", "--no-freeze")
+check("FREEZE" not in [e["phase"] for e in ev(r, "phase")] and not ev(r, "freeze_blocked_cmd"), "--no-freeze: no FREEZE phase, nothing refused")
+d, ws = workspace("verify = false\nstuck_threshold = 4")
+r = run(d, "REREAD look at spam.py")
+check(ev(r, "aging_evicted") and ev(r, "end")[0]["aging_evictions"] == len(ev(r, "aging_evicted")), "event: aging_evicted, once per output")
+d, ws = workspace("verify = false\nstuck_threshold = 4")
+SEEN["aged_seen"] = False
+r = run(d, "REREAD look at spam.py", "--no-aging")
+check(not SEEN["aged_seen"] and not ev(r, "aging_evicted"), "--no-aging: every output stays whole in the request")
 
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

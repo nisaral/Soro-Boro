@@ -78,7 +78,19 @@ pub struct TerminalConfig {
     pub max_gate_rejections: u32,
     /// Whole-task time limit to show in the fingerprint (defaults to max_wall_s).
     pub task_timeout_s: Option<u64>,
+    /// Ablation switches (all on by default; `soro run --no-aging` etc.).
+    /// Observation aging: older tool outputs shrink to their header (see `keep_outputs`).
+    pub aging: bool,
+    /// Digest long outputs (see `obs_lines`). Off: outputs go in whole, up to a hard cap of RAW_CAP chars.
+    pub digest: bool,
+    /// FREEZE & VERIFY phase and its deny-list. Off: the run stays in EXECUTE after exploring.
+    pub freeze: bool,
+    /// Roll back to a clean checkpoint when stuck. Off: only the warning, then the stuck stop.
+    pub rollback: bool,
 }
+
+/// With `digest = false`, the most output put in one message (head and tail kept).
+pub const RAW_CAP: usize = 30_000;
 
 impl Default for TerminalConfig {
     fn default() -> Self {
@@ -105,6 +117,10 @@ impl Default for TerminalConfig {
             verify_cmds: vec![],
             max_gate_rejections: 3,
             task_timeout_s: None,
+            aging: true,
+            digest: true,
+            freeze: true,
+            rollback: true,
         }
     }
 }
@@ -415,7 +431,7 @@ impl<'a> TerminalRun<'a> {
         let ckpt_dir = state_dir.join("ckpt").join(if resumed.is_some() { format!("{id}-resumed-{}", soro_core::wal::now_ms()) } else { id.clone() });
         let mut ckpts = ws.checkpoints(&ckpt_dir)?;
         let mut wal = soro_core::wal::Wal::open(&wal_path)?;
-        let mut phase = PhaseController::new(term.explore_until, term.freeze_at);
+        let mut phase = PhaseController::new(term.explore_until, if term.freeze { term.freeze_at } else { f64::INFINITY });
         let mut np = NoProgress::new(term.stuck_threshold);
         let contract: Contract = contract::extract(task);
         let initial = ws.snapshot();
@@ -497,6 +513,9 @@ impl<'a> TerminalRun<'a> {
         crate::llm::set_rate_pacing(cfg.mechanisms.rate_pacing || term.rate_pacing);
         let deny = term.freeze_deny.clone();
         let mut call_n = resumed.as_ref().map(|r| r.calls).unwrap_or(0);
+        // Tool outputs already aged out of the request (by tool_call_id), to log each eviction once.
+        let mut evicted: std::collections::HashSet<String> = Default::default();
+        let mut digests = 0u32;
 
         let outcome = 'run: loop {
             if rep.steps >= cfg.max_steps {
@@ -521,8 +540,17 @@ impl<'a> TerminalRun<'a> {
             // Observation aging: only the most recent tool outputs stay whole; older ones shrink to their
             // one-line header (call id, exit, files changed). Full text stays in the log and obs store.
             let tool_idx: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| m["role"] == "tool").map(|(i, _)| i).collect();
-            let keep_from = tool_idx.len().saturating_sub(term.keep_outputs);
+            let keep_from = if term.aging { tool_idx.len().saturating_sub(term.keep_outputs) } else { 0 };
             let aged: std::collections::HashSet<usize> = tool_idx[..keep_from].iter().copied().collect();
+            for &i in &tool_idx[..keep_from] {
+                let tid = messages[i]["tool_call_id"].as_str().unwrap_or_default().to_string();
+                let c = messages[i]["content"].as_str().unwrap_or_default();
+                let big = c.lines().count() > 2 || c.len() > 300;
+                if big && evicted.insert(tid.clone()) {
+                    let head = c.lines().next().unwrap_or_default();
+                    log.ev("aging_evicted", json!({"step": rep.steps, "tool_call_id": tid, "header": cut(head, 200), "chars": c.len()}));
+                }
+            }
             let ctx: Vec<Value> = messages.iter().enumerate().map(|(i, m)| {
                 if aged.contains(&i) {
                     let mut m = m.clone();
@@ -608,6 +636,7 @@ impl<'a> TerminalRun<'a> {
                 if failures.is_empty() {
                     break Outcome::Done { answer: reply.content };
                 }
+                log.ev("verifier_rejected_finish", json!({"step": rep.steps, "gate": gate_rejections + 1, "failures": failures}));
                 let frac = budget_fraction(started.elapsed().as_secs_f64(), cfg.max_wall_s as f64, rep.steps, cfg.max_steps,
                                            rep.prompt_tokens + rep.completion_tokens, cfg.max_tokens);
                 if gate_rejections >= term.max_gate_rejections || frac >= 0.97 {
@@ -637,8 +666,8 @@ impl<'a> TerminalRun<'a> {
                         let cmd = args["command"].as_str().unwrap_or("").trim().to_string();
                         if cmd.is_empty() {
                             "soro: `shell` needs a non-empty `command`".into()
-                        } else if let Some(pat) = phase.blocks(&cmd, &deny) {
-                            log.ev("freeze_blocked", json!({"command": cmd, "pattern": pat}));
+                        } else if let Some(pat) = phase.blocks(&cmd, &deny).filter(|_| term.freeze) {
+                            log.ev("freeze_blocked_cmd", json!({"step": rep.steps, "command": cmd, "pattern": pat}));
                             format!("soro: refused during FREEZE & VERIFY (matches {pat:?}). Verify and finish instead of large changes.")
                         } else if let PolicyDecision::Deny { reason, .. } = policy.evaluate(Some("terminal"), SHELL, &json!({"command": cmd}), None) {
                             log.ev("policy_denied", json!({"command": cmd, "reason": reason}));
@@ -731,7 +760,7 @@ impl<'a> TerminalRun<'a> {
                                              tells you nothing new. Use what you already have (read_obs(id=\"{prev}\") if it aged out) \
                                              and move on to changing something.]", exit.map(|c| c.to_string()).unwrap_or("timeout".into()))
                                 } else {
-                                    obs::digest(&cid, exit, dur, &delta, &out, term.obs_lines)
+                                    render_obs(&term, &mut log, &mut digests, &cid, exit, dur, &delta, &out)
                                 }
                             }
                         }
@@ -764,7 +793,7 @@ impl<'a> TerminalRun<'a> {
                             let _ = obs_store.save(&cid, &out);
                             np.observe(exit, !delta.is_empty(), false);
                             log.ev("tmux", json!({"id": cid, "keys": args["keys"], "key": args["key"], "exit": exit, "delta": delta}));
-                            obs::digest(&cid, exit, dur, &delta, &out, term.obs_lines)
+                            render_obs(&term, &mut log, &mut digests, &cid, exit, dur, &delta, &out)
                         }
                     }
                     other => format!("soro: unknown tool `{other}`; use `shell`{}, or `read_obs`", if term.tmux { ", `tmux`" } else { "" }),
@@ -775,12 +804,15 @@ impl<'a> TerminalRun<'a> {
             }
 
             if rollback_now {
+                log.ev("rollback_triggered", json!({"step": rep.steps, "reason": if check_fails >= term.check_fail_limit { "check_failures" } else { "no_progress" },
+                                                    "no_progress_streak": np.streak(), "check_fails": check_fails, "rollbacks_so_far": rollbacks,
+                                                    "enabled": term.rollback}));
                 // Roll back only to a clean checkpoint that differs from the workspace now: if nothing
                 // changed since, a rollback would only throw away what the model has read.
                 let target = ckpts.last_clean().map(|c| (c.id, c.msg_index, c.label.clone()))
                     .filter(|(ck, _, _)| ckpts.differs(*ck).unwrap_or(false));
                 let restored = match &target {
-                    Some((ck, msg_index, _)) if rollbacks < term.max_rollbacks && *msg_index > 1 && *msg_index <= messages.len() => {
+                    Some((ck, msg_index, _)) if term.rollback && rollbacks < term.max_rollbacks && *msg_index > 1 && *msg_index <= messages.len() => {
                         match ckpts.restore(*ck) {
                             Ok(r) => Some(r),
                             Err(e) => {
@@ -838,10 +870,51 @@ impl<'a> TerminalRun<'a> {
             let _ = tokio::task::spawn_blocking(move || run_shell(&t2, &wd2, &rm, Duration::from_secs(30))).await;
         }
         log.ev("end", json!({"outcome": rep.outcome, "steps": rep.steps, "tool_calls": rep.tool_calls, "phase": phase.current(),
-                             "rollbacks": rollbacks, "gate_rejections": gate_rejections, "read_dedupes": dedupes, "salvaged_calls": salvaged, "verifications": rep.verifications,
+                             "rollbacks": rollbacks, "gate_rejections": gate_rejections, "read_dedupes": dedupes, "salvaged_calls": salvaged,
+                             "digests": digests, "aging_evictions": evicted.len(), "verifications": rep.verifications,
                              "prompt_tokens": rep.prompt_tokens, "completion_tokens": rep.completion_tokens, "wall_s": started.elapsed().as_secs_f64()}));
         Ok(rep)
     }
+}
+
+/// The tool message for one output: digest when long (logged as `digest_truncated`), or the whole
+/// output with `digest = false`, cut to RAW_CAP chars as a last resort (also logged).
+#[allow(clippy::too_many_arguments)]
+fn render_obs(term: &TerminalConfig, log: &mut RunLog, digests: &mut u32, cid: &str, exit: Option<i32>, dur: Duration,
+              delta: &soro_core::obs::FsDelta, out: &str) -> String {
+    let lines = out.lines().count();
+    if term.digest {
+        if lines > term.obs_lines {
+            *digests += 1;
+            log.ev("digest_truncated", json!({"id": cid, "lines": lines, "chars": out.len(), "kept_lines": term.obs_lines, "mode": "digest"}));
+        }
+        return obs::digest(cid, exit, dur, delta, out, term.obs_lines);
+    }
+    let raw = if out.len() > RAW_CAP {
+        *digests += 1;
+        log.ev("digest_truncated", json!({"id": cid, "lines": lines, "chars": out.len(), "kept_chars": RAW_CAP, "mode": "raw_cap"}));
+        let (h, t) = (head_chars(out, RAW_CAP / 2), tail_chars(out, RAW_CAP / 2));
+        format!("{h}\n[... {} chars omitted; read_obs(id=\"{cid}\") for all of it ...]\n{t}", out.len() - RAW_CAP)
+    } else {
+        out.trim_end().to_string()
+    };
+    obs::digest(cid, exit, dur, delta, &raw, usize::MAX)
+}
+
+fn head_chars(s: &str, n: usize) -> &str {
+    let mut i = n.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    &s[..i]
+}
+
+fn tail_chars(s: &str, n: usize) -> &str {
+    let mut i = s.len().saturating_sub(n);
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    &s[i..]
 }
 
 async fn chat(cfg: &RunConfig, messages: &[Value], tools: &[Value]) -> Result<llm::Reply> {

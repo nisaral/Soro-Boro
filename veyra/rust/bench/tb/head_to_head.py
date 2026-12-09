@@ -4,7 +4,7 @@ pass rate, tasks solved, tokens per solve, time, and per-agent paired deltas vs 
 bootstrap 95% interval over tasks.
 
   # soro vs three other harnesses
-  python bench/tb/head_to_head.py --agents soro terminus-2 hermes mini-swe-agent --tasks-file bench/tb/slice15.txt \
+  python bench/tb/head_to_head.py --agents soro terminus-2 hermes mini-swe-agent --tasks-file bench/tb/splits/dev.txt \
       -k 5 --model gpt-oss-120b --endpoint https://api.example.com/v1 --key-env MY_KEY --soro /abs/soro
 
   # let Harbor validate every agent's config without running (no real key needed)
@@ -15,7 +15,7 @@ bootstrap 95% interval over tasks.
       --endpoint https://api.example.com/v1 --key-env MY_KEY --soro /abs/soro
 
   # run (needs a key with enough quota; 5 trials per task is the official protocol)
-  python bench/tb/head_to_head.py --tasks-file bench/tb/slice15.txt -k 5 -n 2 --model ... --endpoint ... --key-env ...
+  python bench/tb/head_to_head.py --tasks-file bench/tb/splits/dev.txt -k 5 -n 2 --model ... --endpoint ... --key-env ...
 
   # report only, from existing job directories
   python bench/tb/head_to_head.py --report soro=<job dir> terminus-2=<job dir>

@@ -1,9 +1,15 @@
-# TB 2.1 dev split for harness evolution (disjoint from the head-to-head slice)
-chess-best-move
-code-from-image
+cobol-modernization
+overfull-hbox
+git-leak-recovery
+vulnerable-secret
+nginx-request-logging
+raman-fitting
+headless-terminal
+custom-memory-heap-crash
+qemu-startup
+hf-model-inference
+write-compressor
+password-recovery
 configure-git-webserver
-count-dataset-tokens
-db-wal-recovery
-log-summary-date-ranges
-multi-source-data-merger
-path-tracing-reverse
+model-extraction-relu-logits
+cancel-async-tasks

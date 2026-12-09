@@ -124,7 +124,7 @@ timeout_s = 300
         row = {"task": name, "status": r["outcome"]["status"], "hung": hung, "wall_s": round(time.time() - t0, 1),
                "steps": r.get("steps"), "task_passed": test, "verifications": [v.get("passed") for v in r.get("verifications", [])],
                "events": {k: kinds.get(k, 0) for k in ("checkpoint", "rollback", "phase", "verify_cmd", "verifier", "citations",
-                                                      "freeze_blocked", "stuck_warning", "shell")},
+                                                      "freeze_blocked_cmd", "stuck_warning", "shell")},
                "digests": sum(1 for e in events if e["event"] == "msg" and "stored as observation" in str(e["message"].get("content"))),
                "log": r.get("log"), "workspace": str(ws)}
         results.append(row)

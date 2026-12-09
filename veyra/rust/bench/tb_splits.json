@@ -1,0 +1,263 @@
+{
+ "dataset": "terminal-bench/terminal-bench-2-1",
+ "dataset_tasks": 89,
+ "seed": 20261209,
+ "generator": "bench/tb/make_tb_splits.py",
+ "excluded_inspected": [
+  "fix-git",
+  "prove-plus-comm"
+ ],
+ "eligibility": "agent timeout <= 1800 s, memory <= 4096 MB, no GPU",
+ "note": "TB 2.1 has only 4 easy tasks; with 2 excluded as inspected, dev_15 holds the 2 left (not 3) and test_20 has none.",
+ "dev_15": [
+  "cobol-modernization",
+  "overfull-hbox",
+  "git-leak-recovery",
+  "vulnerable-secret",
+  "nginx-request-logging",
+  "raman-fitting",
+  "headless-terminal",
+  "custom-memory-heap-crash",
+  "qemu-startup",
+  "hf-model-inference",
+  "write-compressor",
+  "password-recovery",
+  "configure-git-webserver",
+  "model-extraction-relu-logits",
+  "cancel-async-tasks"
+ ],
+ "test_20": [
+  "polyglot-c-py",
+  "db-wal-recovery",
+  "sqlite-with-gcov",
+  "query-optimize",
+  "chess-best-move",
+  "extract-elf",
+  "git-multibranch",
+  "regex-log",
+  "pypi-server",
+  "large-scale-text-editing",
+  "mailman",
+  "pytorch-model-cli",
+  "constraints-scheduling",
+  "path-tracing",
+  "extract-moves-from-video",
+  "feal-differential-cryptanalysis",
+  "make-doom-for-mips",
+  "fix-code-vulnerability",
+  "sparql-university",
+  "make-mips-interpreter"
+ ],
+ "tasks": {
+  "cobol-modernization": {
+   "difficulty": "easy",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "overfull-hbox": {
+   "difficulty": "easy",
+   "category": "debugging",
+   "domain": "debugging",
+   "agent_timeout_s": 750.0
+  },
+  "git-leak-recovery": {
+   "difficulty": "medium",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "vulnerable-secret": {
+   "difficulty": "medium",
+   "category": "security",
+   "domain": "debugging",
+   "agent_timeout_s": 900.0
+  },
+  "nginx-request-logging": {
+   "difficulty": "medium",
+   "category": "system-administration",
+   "domain": "sysadmin_env",
+   "agent_timeout_s": 900.0
+  },
+  "raman-fitting": {
+   "difficulty": "medium",
+   "category": "scientific-computing",
+   "domain": "data_math",
+   "agent_timeout_s": 900.0
+  },
+  "headless-terminal": {
+   "difficulty": "medium",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "custom-memory-heap-crash": {
+   "difficulty": "medium",
+   "category": "debugging",
+   "domain": "debugging",
+   "agent_timeout_s": 1800.0
+  },
+  "qemu-startup": {
+   "difficulty": "medium",
+   "category": "system-administration",
+   "domain": "sysadmin_env",
+   "agent_timeout_s": 900.0
+  },
+  "hf-model-inference": {
+   "difficulty": "medium",
+   "category": "data-science",
+   "domain": "data_math",
+   "agent_timeout_s": 900.0
+  },
+  "write-compressor": {
+   "difficulty": "hard",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "password-recovery": {
+   "difficulty": "hard",
+   "category": "security",
+   "domain": "debugging",
+   "agent_timeout_s": 900.0
+  },
+  "configure-git-webserver": {
+   "difficulty": "hard",
+   "category": "system-administration",
+   "domain": "sysadmin_env",
+   "agent_timeout_s": 900.0
+  },
+  "model-extraction-relu-logits": {
+   "difficulty": "hard",
+   "category": "mathematics",
+   "domain": "data_math",
+   "agent_timeout_s": 900.0
+  },
+  "cancel-async-tasks": {
+   "difficulty": "hard",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "polyglot-c-py": {
+   "difficulty": "medium",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "db-wal-recovery": {
+   "difficulty": "medium",
+   "category": "file-operations",
+   "domain": "debugging",
+   "agent_timeout_s": 900.0
+  },
+  "sqlite-with-gcov": {
+   "difficulty": "medium",
+   "category": "system-administration",
+   "domain": "sysadmin_env",
+   "agent_timeout_s": 900.0
+  },
+  "query-optimize": {
+   "difficulty": "medium",
+   "category": "data-science",
+   "domain": "data_math",
+   "agent_timeout_s": 900.0
+  },
+  "chess-best-move": {
+   "difficulty": "medium",
+   "category": "games",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "extract-elf": {
+   "difficulty": "medium",
+   "category": "file-operations",
+   "domain": "debugging",
+   "agent_timeout_s": 900.0
+  },
+  "git-multibranch": {
+   "difficulty": "medium",
+   "category": "system-administration",
+   "domain": "sysadmin_env",
+   "agent_timeout_s": 900.0
+  },
+  "regex-log": {
+   "difficulty": "medium",
+   "category": "data-processing",
+   "domain": "data_math",
+   "agent_timeout_s": 900.0
+  },
+  "pypi-server": {
+   "difficulty": "medium",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "large-scale-text-editing": {
+   "difficulty": "medium",
+   "category": "file-operations",
+   "domain": "debugging",
+   "agent_timeout_s": 1200.0
+  },
+  "mailman": {
+   "difficulty": "medium",
+   "category": "system-administration",
+   "domain": "sysadmin_env",
+   "agent_timeout_s": 1800.0
+  },
+  "pytorch-model-cli": {
+   "difficulty": "medium",
+   "category": "model-training",
+   "domain": "data_math",
+   "agent_timeout_s": 900.0
+  },
+  "constraints-scheduling": {
+   "difficulty": "medium",
+   "category": "personal-assistant",
+   "domain": "coding",
+   "agent_timeout_s": 1200.0
+  },
+  "path-tracing": {
+   "difficulty": "hard",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 1800.0
+  },
+  "extract-moves-from-video": {
+   "difficulty": "hard",
+   "category": "file-operations",
+   "domain": "debugging",
+   "agent_timeout_s": 1800.0
+  },
+  "feal-differential-cryptanalysis": {
+   "difficulty": "hard",
+   "category": "mathematics",
+   "domain": "data_math",
+   "agent_timeout_s": 1800.0
+  },
+  "make-doom-for-mips": {
+   "difficulty": "hard",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 900.0
+  },
+  "fix-code-vulnerability": {
+   "difficulty": "hard",
+   "category": "security",
+   "domain": "debugging",
+   "agent_timeout_s": 900.0
+  },
+  "sparql-university": {
+   "difficulty": "hard",
+   "category": "data-querying",
+   "domain": "data_math",
+   "agent_timeout_s": 900.0
+  },
+  "make-mips-interpreter": {
+   "difficulty": "hard",
+   "category": "software-engineering",
+   "domain": "coding",
+   "agent_timeout_s": 1800.0
+  }
+ }
+}
