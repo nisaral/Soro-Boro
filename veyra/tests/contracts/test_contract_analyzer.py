@@ -8,7 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "python" / "src"))
 sys.path.insert(0, str(REPO_ROOT))
 
-from veyra.core.contract_analyzer import ExecutionContractAnalyzer
+from soro.core.contract_analyzer import ExecutionContractAnalyzer
 
 
 def test_payment_charge_contract_analysis():
