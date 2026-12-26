@@ -22,9 +22,9 @@ from benchmarks.recovery_controller.scenarios.schema import (
     Scenario,
     TrueExecutionState,
 )
-from veyra.core.action import ExecutableAction
-from veyra.core.execution_contract import ExecutionContract, SideEffectClass
-from veyra.core.recovery_controller import (
+from soro.core.action import ExecutableAction
+from soro.core.execution_contract import ExecutionContract, SideEffectClass
+from soro.core.recovery_controller import (
     ConstrainedBeliefStateRecoveryController,
     RecoveryActionType,
 )

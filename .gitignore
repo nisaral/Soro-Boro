@@ -27,3 +27,4 @@ dist/
 *.egg-info/
 .outreach_forks/
 scratch/
+.venv/
