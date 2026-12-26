@@ -67,6 +67,7 @@ where = ["veyra/python/src"]
 "soro.v1" = ["*.pyi"]
 
 [tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["veyra/python/tests", "veyra/tests", "tests"]
 addopts = "-p no:cacheprovider"
 markers = [
