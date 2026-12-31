@@ -155,6 +155,24 @@ def test_normalize_formats():
     assert specs[0].to_openai()["function"]["name"] == "check_plan"
 
 
+def test_normalize_pydantic_model():
+    pydantic = pytest.importorskip("pydantic")
+
+    class LookupOrder(pydantic.BaseModel):
+        """Look up an order by its id."""
+
+        order_id: int
+        note: str = ""
+
+    spec = normalize_tool(LookupOrder)
+    assert spec.name == "LookupOrder"
+    assert spec.description == "Look up an order by its id."
+    assert spec.source == "pydantic"
+    assert spec.properties["order_id"]["type"] == "integer"
+    assert spec.properties["note"]["type"] == "string"
+    assert spec.required == ["order_id"]
+
+
 def test_normalize_mapping_tuple_callable_and_objects():
     def lookup(order_id: int, verbose: bool = False):
         """Look up an order.

@@ -7,6 +7,7 @@ Accepted inputs:
 * MCP ``tools/list`` entries: ``{"name", "description", "inputSchema"}`` (or objects with those attributes)
 * Anthropic: ``{"name", "description", "input_schema"}``
 * LangChain / LlamaIndex tools: objects with ``name`` / ``description`` (and ``args_schema`` / ``metadata``)
+* Pydantic v2 models: a bare ``pydantic.BaseModel`` subclass (class name, docstring, JSON schema)
 * Plain dicts ``{"name", "description", "parameters"?}``, ``(name, description)`` tuples,
   ``{name: description}`` mappings, and Python callables (docstring + signature).
 """
@@ -90,6 +91,14 @@ def _schema_from_pydantic(model: Any) -> dict[str, Any]:
     return {}
 
 
+def _is_pydantic_model(obj: Any) -> bool:
+    try:
+        from pydantic import BaseModel
+    except ImportError:
+        return False
+    return isinstance(obj, type) and issubclass(obj, BaseModel)
+
+
 def _get(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(key, default)
@@ -102,6 +111,15 @@ def normalize_tool(tool: Any) -> ToolSpec:
         return tool
     if isinstance(tool, tuple) and len(tool) == 2 and isinstance(tool[0], str):
         return ToolSpec(name=tool[0], description=str(tool[1]), source="tuple", raw=tool)
+
+    if _is_pydantic_model(tool):
+        return ToolSpec(
+            name=tool.__name__,
+            description=inspect.cleandoc(tool.__doc__ or ""),
+            parameters=_schema_from_pydantic(tool),
+            source="pydantic",
+            raw=tool,
+        )
 
     if isinstance(tool, Mapping):
         fn = tool.get("function")

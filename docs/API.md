@@ -64,7 +64,8 @@ assert [s.source for s in specs] == ["openai", "mcp", "anthropic"]
 ```
 
 `normalize_tool(x)` converts one tool. `ToolSchemaError` is raised for unknown shapes, duplicate names,
-or the reserved name `__abstain__`.
+or the reserved name `__abstain__`. A bare `pydantic.BaseModel` subclass is also accepted: its class name is
+the tool name, its class docstring is the description, and its `model_json_schema()` supplies the parameters.
 
 ## `Scorer` protocol
 

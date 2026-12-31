@@ -13,7 +13,7 @@ as in 0.2.0.
   `route()` and `route_batch()`, `aroute()`, and `aroute_batch()`. It returns a typed `RoutingDecision` (`action`, `tool`, `candidates`,
   `scores`, `confidence`, `repair_args()`, `to_dict()`).
 - **Tool schema normalisation** (`normalize_tools`, `ToolSpec`) for OpenAI, MCP, Anthropic, LangChain,
-  LlamaIndex, dicts, tuples and callables.
+  LlamaIndex, Pydantic v2 models, dicts, tuples and callables.
 - **`soro-boro` CLI** with `route`, `eval`,`calibrate`,  `serve`, `doctor` and `convert-head`. Every command takes
   `--heuristic` for offline use.
 - **HTTP server** (`soro-boro[server]`) with `GET /healthz`, `POST /route`, and `POST /v1/route`, which
