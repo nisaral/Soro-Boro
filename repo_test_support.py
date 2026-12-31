@@ -6,14 +6,26 @@ the behaviour is the same whichever directory pytest is pointed at.
 
 
 # ---------------------------------------------------------------------------
-# Test isolation and optional-resource skips
+# Import roots, test isolation and optional-resource skips
 # ---------------------------------------------------------------------------
+import sys
 from pathlib import Path
 
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parent
+_VEYRA_ROOT = _REPO_ROOT / "veyra"
+
+# The veyra suites import `soro.*` (lives in veyra/python/src) and
+# `benchmarks.*` / `experiments.*` (live in veyra/). Put both roots on
+# sys.path here, so pointing pytest at veyra/tests - or at one test file
+# inside it - resolves exactly the same modules as the full root run.
+for _import_root in (_VEYRA_ROOT, _VEYRA_ROOT / "python" / "src"):
+    if str(_import_root) not in sys.path:
+        sys.path.insert(0, str(_import_root))
+
 MCPAGENTBENCH_PRESENT = (_REPO_ROOT / "third_party" / "MCPAgentBench" / "servers").is_dir()
+
 
 # Tests that need the third_party/MCPAgentBench git submodule.
 _NEEDS_MCPAGENTBENCH = (

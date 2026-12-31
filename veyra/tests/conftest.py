@@ -9,9 +9,3 @@ _spec.loader.exec_module(_mod)
 pytest_collection_modifyitems = _mod.pytest_collection_modifyitems
 _isolated_soro_boro_state = _mod._isolated_soro_boro_state
 
-import sys as _sys
-
-# veyra/tests imports ``veyra.core``; make the repo root importable when
-# pytest is pointed at this directory alone.
-if str(_p.parent) not in _sys.path:
-    _sys.path.insert(0, str(_p.parent))

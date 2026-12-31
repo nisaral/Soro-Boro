@@ -2,12 +2,8 @@
 
 from pathlib import Path
 import pytest
-import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "python" / "src"))
-sys.path.insert(0, str(REPO_ROOT))
-
 from soro.core.conformance import ConformanceTester
 from soro.core.contract_analyzer import ExecutionContractAnalyzer
 

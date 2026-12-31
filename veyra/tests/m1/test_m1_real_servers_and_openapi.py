@@ -12,7 +12,6 @@ import sys
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "python" / "src"))
 
 from soro.adapters.stdio_mcp_client import StdioMCPClient
 from soro.adapters.openapi_importer import OpenAPIImporter

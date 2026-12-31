@@ -1,12 +1,9 @@
 """Tests for Veyra Execution Contract Analyzer (VEC v1alpha1)."""
 
 from pathlib import Path
-import sys
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "python" / "src"))
-sys.path.insert(0, str(REPO_ROOT))
 
 from soro.core.contract_analyzer import ExecutionContractAnalyzer
 

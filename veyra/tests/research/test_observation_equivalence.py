@@ -1,12 +1,9 @@
 """Unit tests proving zero ground-truth leakage and strict observation equivalence (Phases 0 & 1)."""
 
 import pytest
-import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "python" / "src"))
-sys.path.insert(0, str(REPO_ROOT))
 
 from benchmarks.recovery_controller.scenarios.generators import generate_scenario_suite
 from benchmarks.recovery_controller.scenarios.schema import Observation, TrueExecutionState

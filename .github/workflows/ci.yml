@@ -32,6 +32,8 @@ jobs:
           pip install -e ".[test]"
       - name: Full test suite
         run: python -m pytest -q -rs
+      - name: Standalone veyra/tests collection
+        run: python -m pytest veyra/tests --collect-only -q
       - name: Heuristic harness smoke test (no weights)
         run: python scripts/ci_smoke.py
 
