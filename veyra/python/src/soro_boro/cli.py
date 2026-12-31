@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-
 ABSTAIN_KEY = "__abstain__"
 from soro_boro.router import DEFAULT_MODEL, Router, RouterLoadError
 

@@ -82,5 +82,3 @@ Read in full (including Sections 1–11 and Appendices A–P). Code and open wei
 - **Our Mask:** Asymmetric prefix conditioning:
   $$\mathbf{M}_{ij} = \begin{cases} 0 & \text{if } j \le L_{\text{prefix}} \text{ (all tokens attend to prompt/state)} \\ 0 & \text{if } \text{Option}(i) = \text{Option}(j) \text{ (intra-option causal/bidirectional attention)} \\ -\infty & \text{if } \text{Option}(i) \ne \text{Option}(j) \text{ (cross-option attention blocked)} \end{cases}$$
 - **Equivariant Refiner:** Above the frozen/isolated backbone, an order-independent cross-attention layer allows options to aggregate pooled candidate context $\bar{\mathbf{h}} = \frac{1}{K} \sum_{k=1}^K \mathbf{h}_k$ without breaking permutation equivariance. Logit differences across permutations are bounded by single-precision roundoff: $\max |z_{\pi_1} - z_{\pi_2}| \le 1.99 \times 10^{-5}$ (median $1.19 \times 10^{-7}$).
-
-
