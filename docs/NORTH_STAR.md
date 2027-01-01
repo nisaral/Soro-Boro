@@ -39,4 +39,3 @@ Drex (`arXiv:2611.07854`, 9B–35B, 1.15M records) + Kev/Jev own **"plain decisi
 - [ ] **G1 Scaling & Depth Ablations (before preprint):** 3 seeds (`42, 43, 44`), `refiner-layers 1 vs 2`, `K in [6, 20]` slice, and `Decision Bench v4` + `DecideBench v1.1`.
 - [ ] **G4 Speech & Streaming Early-Commit:** Collect TTS shards `s0..s7` + download `SLURP` real-speech eval -> Whisper cascade baseline -> S3 multimodal + prefix early-commit conformal bound vs `RASSG`.
 - [ ] **G5 Outcome Cards Stream Eval:** Build synthetic+real non-stationary tool stream and measure no-retrain accuracy recovery.
-

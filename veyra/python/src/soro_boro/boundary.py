@@ -19,8 +19,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
-from soro_boro.claim import ClaimStatus, ConcurrentExecutionBlocked, SQLiteClaimStore
-from soro_boro.identity import MismatchedParametersError, OperationIdentity
+from soro_boro.claim import ClaimStatus, SQLiteClaimStore
+from soro_boro.identity import OperationIdentity
 from soro_boro.lifecycle import (
     ProviderLifecycleState,
     ReconciliationResult,
@@ -182,7 +182,7 @@ class SoroBoundary:
             )
 
         # 5. Synchronous Write-Ahead Intent (Durability Guarantee)
-        wal_intent = self.wal.record_intent(
+        self.wal.record_intent(
             operation_id=op_identity.operation_id,
             idempotency_key=op_identity.idempotency_key,
             tool_name=tool_name,
@@ -196,7 +196,6 @@ class SoroBoundary:
 
         # 6. Execution Loop
         attempt = 1
-        last_error = None
 
         while attempt <= (max_retries + 1):
             try:
@@ -228,7 +227,6 @@ class SoroBoundary:
                     attempts=attempt,
                 )
             except (TimeoutException, TimeoutError) as ex:
-                last_error = ex
                 # Timeout occurred -> UNKNOWN_ACK!
                 # Do NOT blind retry! Enter Reconciliation Path.
                 if reconciler is not None:
