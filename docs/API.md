@@ -10,15 +10,16 @@ from soro_boro import Router
 router = Router.heuristic()                       # weights-free lexical scorer (demo/tests)
 # Router.from_pretrained(model_id_or_path="nisaralll/soro-kev-0.8b", device="auto",
 #                        q_hat=None, fallback="error")
-# Router(scorer, q_hat=None, tools=None)          # any object with probabilities(query, options) -> dict
+# Router(scorer, q_hat=None, tools=None, ..., abstain_bias=0.0)
+#                                                 # any object with probabilities(query, options) -> dict
 ```
 
 | Member | Description |
 | :--- | :--- |
 | `Router.from_pretrained(id_or_path, device="auto", q_hat=None, fallback="error")` | Load a Soro-Kev checkpoint (Hub id or local dir). `device` is `"auto"`, `"cpu"` or `"cuda"`. `fallback="heuristic"` warns and uses the lexical scorer instead of raising `RouterLoadError`. `q_hat=None` uses the checkpoint's calibrated value. |
 | `Router.heuristic(q_hat=None)` | Weights-free scorer. For demos and tests only. |
-| `Router(scorer, q_hat=None, tools=None)` | Bring your own scorer (see `Scorer`). `tools` sets a default menu. |
-| `router.route(query, tools=None, q_hat=None) -> RoutingDecision` | Route one query. `tools` is any supported format; `q_hat` overrides the gate for this call. |
+| `Router(scorer, q_hat=None, tools=None, ..., abstain_bias=0.0)` | Bring your own scorer (see `Scorer`). `tools` sets a default menu; `abstain_bias` adds δ to the `__abstain__` logit before the gate (`0.0` changes nothing). |
+| `router.route(query, tools=None, q_hat=None, ..., abstain_bias=None) -> RoutingDecision` | Route one query. `tools` is any supported format; `q_hat` and `abstain_bias` override the defaults for this call. |
 | `router.route_batch(queries, tools=None, q_hat=None) -> list[RoutingDecision]` | Route several queries against one menu. |
 | `await router.aroute(query, tools=None, q_hat=None) -> RoutingDecision` | Async variant of `route()` using `asyncio.to_thread`. |
 | `await router.aroute_batch(queries, tools=None, q_hat=None) -> list[RoutingDecision]` | Async variant of `route_batch()` using `asyncio.gather`, preserving query order. |
