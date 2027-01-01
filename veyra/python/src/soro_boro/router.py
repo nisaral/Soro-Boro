@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Protocol, runtime_checkable
@@ -127,6 +128,35 @@ def repair_args_for_schema(schema: Mapping[str, Any], arguments: Mapping[str, An
     return repair_arguments(params, dict(arguments))
 
 
+def apply_abstain_bias(probs: Mapping[str, float], abstain_bias: float) -> dict[str, float]:
+    """Shift the ``__abstain__`` logit by ``abstain_bias`` and renormalize.
+
+    Because the scorer returns post-softmax probabilities, adding ``delta`` to
+    the ``__abstain__`` logit before softmax multiplies ``p["__abstain__"]`` by
+    ``exp(delta)`` and renormalizes. Computed in log-space to avoid overflow.
+    """
+    delta = float(abstain_bias)
+    if not math.isfinite(delta):
+        raise ValueError(f"abstain_bias must be finite, got {abstain_bias}")
+    out = {k: float(v) for k, v in probs.items()}
+    if delta == 0.0 or ABSTAIN_KEY not in out:
+        return out
+    p_abs = max(0.0, out[ABSTAIN_KEY])
+    other_sum = sum(max(0.0, v) for k, v in out.items() if k != ABSTAIN_KEY)
+    if p_abs == 0.0:
+        return out
+    if other_sum == 0.0:
+        return {k: (1.0 if k == ABSTAIN_KEY else 0.0) for k in out}
+    log_abs = math.log(p_abs) + delta
+    log_other = math.log(other_sum)
+    m = max(log_abs, log_other)
+    w_abs = math.exp(log_abs - m)
+    w_other = math.exp(log_other - m)
+    z = w_abs + w_other
+    scale = (w_other / z) / other_sum
+    return {k: (w_abs / z if k == ABSTAIN_KEY else max(0.0, v) * scale) for k, v in out.items()}
+
+
 class Router:
     """Calibrated tool router. Construct with :meth:`from_pretrained` or pass any :class:`Scorer`."""
 
@@ -136,10 +166,15 @@ class Router:
         q_hat: float | None = None,
         tools: Iterable[Any] | Mapping[str, Any] | None = None,
         permutations: int = 1,
+        abstain_bias: float = 0.0,
     ) -> None:
         if int(permutations) < 1:
             raise ValueError(f"permutations must be >= 1, got {permutations}")
         self.permutations = int(permutations)
+        bias = float(abstain_bias)
+        if not math.isfinite(bias):
+            raise ValueError(f"abstain_bias must be finite, got {abstain_bias}")
+        self.abstain_bias = bias
         if scorer is None:
             from soro.routing.kev_local import LocalKevScorer
 
@@ -223,12 +258,16 @@ class Router:
         tools: Iterable[Any] | Mapping[str, Any] | None = None,
         q_hat: float | None = None,
         permutations: int | None = None,
+        abstain_bias: float | None = None,
     ) -> RoutingDecision:
         """Route ``query`` to one of ``tools`` (OpenAI / MCP / LangChain / dict / callable).
 
         ``permutations=k`` scores k rotations of the tool order and averages the
         probabilities. This damps the causal backbone's order sensitivity at k times
         the cost. q_hat was calibrated on single passes; recalibrate for k > 1.
+
+        ``abstain_bias=delta`` adds ``delta`` to the ``__abstain__`` logit before the
+        conformal gate (``0.0`` leaves probabilities unchanged).
         """
         from soro.harness.pipeline import conformal_gate
 
@@ -236,6 +275,7 @@ class Router:
             raise ValueError("query must be a non-empty string")
         specs = normalize_tools(tools) if tools is not None else self._default_tools
         eff_q = float(q_hat if q_hat is not None else self.q_hat)
+        eff_bias = float(self.abstain_bias if abstain_bias is None else abstain_bias)
         by_name = {s.name: s for s in specs}
         if not specs:
             return RoutingDecision(Action.ABSTAIN, None, [], {}, 1.0, eff_q, 1.0 - eff_q,
@@ -244,6 +284,7 @@ class Router:
         options = {s.name: (s.description or s.name) for s in specs}
         options[ABSTAIN_KEY] = ABSTAIN_TEXT
         probs = self._scored(query, options, permutations if permutations is not None else self.permutations)
+        probs = apply_abstain_bias(probs, eff_bias)
         probs = dict(sorted(probs.items(), key=lambda kv: kv[1], reverse=True))
 
         action, selected, s_tools, threshold, reason = conformal_gate(probs, eff_q)

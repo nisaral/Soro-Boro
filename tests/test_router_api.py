@@ -424,3 +424,52 @@ def test_permutations_capped_by_menu_and_validated():
     assert len(scorer.menus) == 2
     with pytest.raises(ValueError):
         Router(scorer, permutations=0)
+
+
+def test_abstain_bias_zero_unchanged(router):
+    biased = Router(DummyScorer(TABLE), abstain_bias=0.0)
+    for q in ("plan?", "ambiguous", "poem", "flat"):
+        d0 = router.route(q, tools=TOOLS)
+        d1 = biased.route(q, tools=TOOLS)
+        assert d1.action == d0.action
+        assert d1.tool == d0.tool
+        assert d1.scores == d0.scores
+
+
+def test_abstain_bias_increases_abstain_rate():
+    toy = {
+        "q1": {"check_plan": 0.70, "get_weather": 0.05, "refund": 0.05, "__abstain__": 0.20},
+        "q2": {"check_plan": 0.55, "get_weather": 0.05, "refund": 0.05, "__abstain__": 0.35},
+        "q3": {"check_plan": 0.85, "get_weather": 0.02, "refund": 0.03, "__abstain__": 0.10},
+        "q4": {"check_plan": 0.20, "get_weather": 0.05, "refund": 0.05, "__abstain__": 0.70},
+    }
+    scorer = DummyScorer(toy)
+    queries = list(toy)
+
+    def abstain_rate(bias: float) -> float:
+        r = Router(scorer, abstain_bias=bias)
+        return sum(d.action is Action.ABSTAIN for d in r.route_batch(queries, TOOLS)) / len(queries)
+
+    assert abstain_rate(0.0) == pytest.approx(0.25)
+    assert abstain_rate(1.0) > abstain_rate(0.0)
+    assert abstain_rate(3.0) == pytest.approx(1.0)
+    assert abstain_rate(-2.0) == pytest.approx(0.0)
+
+
+def test_abstain_bias_override_and_edge_cases():
+    from soro_boro.router import apply_abstain_bias
+
+    r = Router(DummyScorer({"q": {"check_plan": 0.6, "get_weather": 0.1, "__abstain__": 0.3}}))
+    assert r.route("q", tools=TOOLS).action is Action.ASK
+    assert r.route("q", tools=TOOLS, abstain_bias=2.0).action is Action.ABSTAIN
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            Router(DummyScorer(TABLE), abstain_bias=bad)
+
+    hi = apply_abstain_bias({"a": 0.7, "__abstain__": 0.3}, 1000.0)
+    assert hi["__abstain__"] == pytest.approx(1.0) and hi["a"] == pytest.approx(0.0)
+    lo = apply_abstain_bias({"a": 0.7, "__abstain__": 0.3}, -1000.0)
+    assert lo["__abstain__"] == pytest.approx(0.0) and lo["a"] == pytest.approx(1.0)
+    zero = apply_abstain_bias({"a": 1.0, "__abstain__": 0.0}, 5.0)
+    assert zero["__abstain__"] == 0.0 and zero["a"] == 1.0

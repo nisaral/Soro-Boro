@@ -12,6 +12,9 @@ as in 0.2.0.
 - **`soro_boro.Router`**, a high-level routing API: `Router.from_pretrained()`, `Router.heuristic()`,
   `route()` and `route_batch()`, `aroute()`, and `aroute_batch()`. It returns a typed `RoutingDecision` (`action`, `tool`, `candidates`,
   `scores`, `confidence`, `repair_args()`, `to_dict()`).
+- **`abstain_bias`** knob on `Router` and `Router.route()` (plus `apply_abstain_bias` helper) to shift
+  the `__abstain__` logit before the conformal gate (`0.0` default leaves behavior unchanged), and
+  `scripts/sweep_abstain_bias.py` / `benchmarks/abstain_bias_sweep.md`.
 - **Tool schema normalisation** (`normalize_tools`, `ToolSpec`) for OpenAI, MCP, Anthropic, LangChain,
   LlamaIndex, Pydantic v2 models, dicts, tuples and callables.
 - **`soro-boro` CLI** with `route`, `eval`,`calibrate`,  `serve`, `doctor` and `convert-head`. Every command takes
